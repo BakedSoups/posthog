@@ -1,5 +1,5 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { relative } from 'node:path'
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, dirname, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { GENERATED_ARTIFACTS } from './spec-codegen'
@@ -28,6 +28,18 @@ describe('spec generated artifacts', () => {
     // nothing.
     it('the artifact registry is non-empty (guard is non-vacuous)', () => {
         expect(GENERATED_ARTIFACTS.length).toBeGreaterThanOrEqual(3)
+    })
+
+    // Registry↔disk bijection: the freshness check iterates the registry, so a
+    // file dropped from GENERATED_ARTIFACTS but still on disk (and still imported
+    // by generated.py) would drift undetected. Assert the two sets match exactly.
+    it('every generated file on disk is registered, and vice versa (no orphans)', () => {
+        const dir = dirname(GENERATED_ARTIFACTS[0].path)
+        const onDisk = readdirSync(dir)
+            .filter((f) => f.endsWith('.generated.json'))
+            .sort()
+        const registered = GENERATED_ARTIFACTS.map((a) => basename(a.path)).sort()
+        expect(onDisk).toEqual(registered)
     })
 
     if (process.env.UPDATE_GENERATED) {
