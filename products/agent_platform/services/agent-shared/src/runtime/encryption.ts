@@ -15,6 +15,19 @@
 
 import { Fernet } from 'fernet-nodejs'
 
+/**
+ * Derive a Fernet key from a UTF-8 salt key EXACTLY as Django does
+ * (`posthog/helpers/encrypted_fields.py`: `base64.urlsafe_b64encode(k.utf8)`).
+ * This MUST be URL-safe base64 (`-`/`_`, padding kept), not standard base64:
+ * for a salt key whose standard base64 contains `+` or `/`, the two diverge and
+ * `fernet-nodejs` rejects the key outright ("32-byte long base64url encoded
+ * string") — the runner then silently cannot decrypt anything Django wrote.
+ * Covered by `encryption-interop.test.ts` against real Django-written ciphertext.
+ */
+function toFernetKey(saltKey: string): string {
+    return Buffer.from(saltKey, 'utf-8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_')
+}
+
 export class EncryptedFields {
     private readonly fernets: Fernet[]
 
@@ -30,7 +43,7 @@ export class EncryptedFields {
         if (keys.length === 0) {
             throw new Error('EncryptedFields: no keys configured (set ENCRYPTION_SALT_KEYS to a 32-byte UTF-8 string)')
         }
-        this.fernets = keys.map((k) => new Fernet(Buffer.from(k, 'utf-8').toString('base64')))
+        this.fernets = keys.map((k) => new Fernet(toFernetKey(k)))
     }
 
     encrypt(value: string): string {
