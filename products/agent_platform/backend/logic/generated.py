@@ -45,6 +45,12 @@ def _load(name: str) -> Any:
 # Per-trigger-type required secrets (source: trigger-secrets.ts).
 TRIGGER_REQUIRED_SECRETS: dict[str, list[dict[str, Any]]] = _load("trigger_required_secrets.generated.json")
 
+# Per-trigger-type ingress route catalogue — `{route_name: path}` per trigger
+# type, `{}` for triggers with no inbound HTTP route (cron). Source:
+# trigger-routes.ts, imported by agent-ingress's trigger modules too, so this
+# and the ingress route definitions cannot drift.
+TRIGGER_ROUTES: dict[str, dict[str, str]] = _load("trigger_routes.generated.json")
+
 # Lifecycle states the runner writes to `agent_tool_approval_request.state`
 # (source: approval-store.ts `APPROVAL_REQUEST_STATES`). Consumed by the DRF
 # serializer choices and the model's DB CheckConstraint.
