@@ -28,3 +28,7 @@ TRIGGER_REQUIRED_SECRETS: dict[str, list[dict[str, Any]]] = _load("trigger_requi
 # (source: approval-store.ts `APPROVAL_REQUEST_STATES`). Consumed by the DRF
 # serializer choices and the model's DB CheckConstraint.
 APPROVAL_REQUEST_STATES: list[str] = _load("approval_request_states.generated.json")
+
+# Why the model stopped an assistant turn (source: spec.ts `ASSISTANT_STOP_REASONS`).
+# Consumed by the assistant-message serializer's `stopReason` choices.
+ASSISTANT_STOP_REASONS: list[str] = _load("assistant_stop_reasons.generated.json")
