@@ -18,6 +18,16 @@ import { WebhookBodySchema } from './webhook.schemas'
 
 async function webhookHandler(ctx: AuthedRouteCtx<z.infer<typeof WebhookBodySchema>>): Promise<void> {
     const { req, res, deps, resolved } = ctx
+    // A caller that mislabels its Content-Type as urlencoded still passes
+    // `WebhookBodySchema` (Express's urlencoded parser turns the raw JSON
+    // string into a single form key with an empty value — still a valid
+    // object), so schema validation alone can't catch the mismatch. Left
+    // unchecked, that garbage object would silently become the seed message
+    // instead of the caller's real payload. Reject explicitly.
+    if (req.is('application/json') === false) {
+        res.status(400).json({ error: 'invalid_content_type', expected: 'application/json' })
+        return
+    }
     const body = ctx.parsed
     const externalKeyHeader = req.headers['x-external-key']
     const externalKey = typeof externalKeyHeader === 'string' ? externalKeyHeader : null

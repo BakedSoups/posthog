@@ -40,7 +40,17 @@ export { verifySlackSignature }
 
 async function slackEventsHandler(ctx: RouteCtx): Promise<void> {
     const { req, res, deps, resolved } = ctx
-    // Signature already verified by the slack_signing guard.
+    // Signature already verified by the slack_signing guard — but that check
+    // hashes the exact raw bytes, so it verifies just as well when a caller
+    // mislabels the Content-Type header. If we let that through, Express's
+    // urlencoded parser mis-reads the raw JSON as a single form key with no
+    // value, `body.event` silently reads as absent below, and a legitimate,
+    // signed event would vanish behind a bare 200 ack. Reject the mislabel
+    // explicitly instead of risking that silent drop.
+    if (req.is('application/json') === false) {
+        res.status(400).json({ error: 'invalid_content_type', expected: 'application/json' })
+        return
+    }
     const slackSpecTrigger = resolved.revision.spec.triggers.find((t) => t.type === 'slack')
     const body = req.body as {
         type?: string
@@ -89,14 +99,19 @@ async function slackEventsHandler(ctx: RouteCtx): Promise<void> {
     // message events lack event.team; fall back to the envelope team_id.
     const workspaceId = event.team ?? body.team_id ?? 'unknown'
     if (trusted !== '*' && (!Array.isArray(trusted) || !trusted.includes(workspaceId))) {
-        // The rejected workspace id is otherwise only in the 403 body — surface
-        // it (plus the configured allowlist) so "why is Slack getting a 403?"
+        // The rejected workspace id is otherwise only in the log line — surface
+        // it (plus the configured allowlist) so "why did Slack get dropped?"
         // is answerable from the logs alone.
         log.warn(
             { slug: resolved.application.slug, workspace: workspaceId, trusted_workspaces: trusted ?? null },
             'slack_event_rejected_workspace_not_trusted'
         )
-        res.status(403).json({ error: 'workspace_not_trusted', workspace: workspaceId })
+        // Ack-and-drop, not a 4xx: this is a signed, authenticated delivery
+        // that just isn't from a workspace this agent trusts — a routing
+        // decision, not a delivery failure. Slack (like most providers)
+        // treats a non-2xx as a failed delivery and retries it, so this must
+        // ack like every other drop path below (dm_not_enabled, mention_only).
+        res.json({ ok: true, dropped: 'workspace_not_trusted', workspace: workspaceId })
         return
     }
 
