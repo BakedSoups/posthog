@@ -17,7 +17,24 @@ import { createHash } from 'node:crypto'
 
 import { ApprovalType, ApprovalTypeSchema, AssistantMessageRecord, legacyApproversToApprovalType } from '../spec/spec'
 
-export type ApprovalRequestState = 'queued' | 'approving' | 'dispatched' | 'dispatched_failed' | 'rejected' | 'expired'
+/**
+ * Lifecycle states for an approval-gated tool request. The runner writes these
+ * strings into `agent_tool_approval_request.state`, so this array is the source
+ * of truth for the vocabulary: the Django DRF `choices` and the DB
+ * `CheckConstraint` derive from the emitted JSON (see `spec/spec-codegen.ts`),
+ * not a hand-copy — otherwise a new state added here would be rejected by the
+ * Django CHECK the moment the runner tried to persist it. Lifecycle order;
+ * terminal states last.
+ */
+export const APPROVAL_REQUEST_STATES = [
+    'queued',
+    'approving',
+    'dispatched',
+    'dispatched_failed',
+    'rejected',
+    'expired',
+] as const
+export type ApprovalRequestState = (typeof APPROVAL_REQUEST_STATES)[number]
 
 export interface ApprovalRequest {
     id: string
