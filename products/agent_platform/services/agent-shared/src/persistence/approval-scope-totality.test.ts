@@ -21,6 +21,10 @@ import { effectiveApprovalType } from './approval-store'
  */
 describe('approval-authority totality', () => {
     it('every concrete ApprovalType round-trips (no silent downgrade)', () => {
+        // Floor: a totality loop over an empty domain asserts nothing and passes
+        // vacuously (the false-green class). Fail loud if the vocabulary projection
+        // ever collapses so this oracle can't silently stop enforcing.
+        expect(ApprovalTypeSchema.options.length).toBeGreaterThanOrEqual(2)
         for (const type of ApprovalTypeSchema.options) {
             const resolved = effectiveApprovalType({ type, allow_edit: false })
             expect(resolved, `authority "${type}" must resolve to itself, not the default gate`).toBe(type)

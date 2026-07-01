@@ -22,6 +22,14 @@ import { GENERATED_ARTIFACTS } from './spec-codegen'
  * Set UPDATE_GENERATED=1 to (re)write the files instead of asserting.
  */
 describe('spec generated artifacts', () => {
+    // Floor: `it.each([])` registers ZERO tests and the suite passes green with
+    // nothing run — a vacuous freshness guard. Assert the registry is populated so
+    // an emptied `GENERATED_ARTIFACTS` fails loud instead of silently guarding
+    // nothing.
+    it('the artifact registry is non-empty (guard is non-vacuous)', () => {
+        expect(GENERATED_ARTIFACTS.length).toBeGreaterThanOrEqual(3)
+    })
+
     if (process.env.UPDATE_GENERATED) {
         for (const artifact of GENERATED_ARTIFACTS) {
             // Atomic write: an interrupted regen must not leave a half-file that
