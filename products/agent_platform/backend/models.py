@@ -298,9 +298,14 @@ class AgentToolApprovalRequest(ProductTeamModel, UUIDModel):
         constraints = [
             models.CheckConstraint(
                 name="agent_tool_approval_request_state_valid",
-                # Vocabulary owned by the runner (approval-store.ts). Imported from
-                # the generated artifact so the DB CHECK can't drift from the states
-                # the runner actually writes — a mismatch would reject a live insert.
+                # Vocabulary owned by the runner (approval-store.ts), imported from
+                # the generated artifact so the *model* definition stays single-
+                # sourced. This does not move the live DB CHECK on its own — a state
+                # add/remove still needs a Django migration, and it must be deploy-
+                # ordered against the runner (widen the CHECK before a runner writes
+                # a new state; stop writing a state before narrowing). Django's
+                # missing-migration CI check forces the migration when this list
+                # changes.
                 condition=Q(state__in=APPROVAL_REQUEST_STATES),
             ),
             models.UniqueConstraint(

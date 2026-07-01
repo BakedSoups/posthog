@@ -1654,13 +1654,22 @@ class AgentApplicationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             raise JanitorUpstreamError(e) from e
         # Only `agent`-type approvals are decided through the console. A
         # `principal`-type request is the session owner's to clear at the ingress
-        # decision API; collapse it to not-found here. The janitor serializes
-        # approvals through the shared serializer, which resolves
-        # `approver_scope.type` — including legacy `approvers[]` rows — via the one
-        # owner of that mapping, so Django trusts the resolved type here rather than
-        # re-deriving it (which used to be a third copy of the rule).
-        scope = existing.get("approver_scope", {})
-        if scope.get("type") != "agent":
+        # decision API; collapse it to not-found here.
+        #
+        # The janitor resolves `approver_scope.type` via the shared serializer and
+        # is authoritative. The one-line legacy fallback below makes this decode
+        # ORDER-INDEPENDENT: during a rollout an old janitor may still return the
+        # pre-resolution `approvers[]` shape (no `type`), and without the fallback a
+        # Django-before-janitor deploy would 404 a decidable legacy owner-approval
+        # for the window. Handling every wire shape here removes the deploy-ordering
+        # constraint entirely. Transitional — remove one release after the janitor
+        # serializer change is deployed everywhere (legacy `approvers[]` rows also
+        # drain within their TTL by then).
+        scope = existing.get("approver_scope") or {}
+        approval_type = scope.get("type")
+        if approval_type is None:
+            approval_type = "agent" if "team_admins" in (scope.get("approvers") or []) else "principal"
+        if approval_type != "agent":
             raise NotFound("Approval not found")
         # A human acting interactively only: SessionAuthentication, or a bearer
         # from a first-party PostHog OAuth app (e.g. PostHog Code, where a human
