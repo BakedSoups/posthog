@@ -822,7 +822,7 @@ describe('driver runSession', () => {
      *   - a tool that reaches `assertToolsGated` without the brand `gateTool`
      *     stamps throws before its executor can be called at all.
      */
-    describe('gate chokepoint (fail-closed dispatch)', () => {
+    describe('gate chokepoint — fail-closed dispatch', () => {
         it('enumerates at least two approval authorities — an empty enum would pass every case below vacuously', () => {
             expect(ApprovalTypeSchema.options.length).toBeGreaterThanOrEqual(2)
         })
