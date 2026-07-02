@@ -211,6 +211,7 @@ the row lists both.
 | pandadoc                | HTTP                        | requests                                                        | ✅                          |
 | paystack                | HTTP                        | requests + `rest_source.RESTClient`                             | ✅                          |
 | pendo                   | HTTP                        | requests                                                        | ✅                          |
+| persona                 | HTTP                        | requests                                                        | ✅                          |
 | personio                | HTTP                        | requests                                                        | ✅                          |
 | pingdom                 | HTTP                        | requests                                                        | ✅                          |
 | pinterest_ads           | HTTP                        | requests                                                        | ✅                          |
@@ -568,7 +569,6 @@ doesn't conflict with concurrent PRs.
 - perigon
 - perk
 - persistiq
-- persona
 - pexels
 - phyllo
 - picqer
