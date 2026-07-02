@@ -33,11 +33,11 @@ class Producer:
         self._task: asyncio.Task | None = None
 
         # Stage-attribution counters, reported as span attributes. All file readers run on the
-        # same event loop, so plain accumulation is safe. `queue_put_wait_seconds` sums the time
-        # readers spend blocked on `queue.put()` (i.e. downstream backpressure); with up to
+        # same event loop, so plain accumulation is safe. `total_queue_put_wait_seconds` sums the
+        # time readers spend blocked on `queue.put()` (i.e. downstream backpressure); with up to
         # BATCH_EXPORT_PRODUCER_MAX_CONCURRENT_FILE_READS concurrent readers this is cumulative
         # task-seconds and can exceed wall-clock time.
-        self.queue_put_wait_seconds: float = 0.0
+        self.total_queue_put_wait_seconds: float = 0.0
         self.records_produced: int = 0
         self.bytes_produced: int = 0
 
@@ -115,7 +115,7 @@ class Producer:
                         {
                             "batch_export.producer.records_produced": self.records_produced,
                             "batch_export.producer.bytes_produced": self.bytes_produced,
-                            "batch_export.producer.queue_put_wait_seconds": self.queue_put_wait_seconds,
+                            "batch_export.producer.total_queue_put_wait_seconds": self.total_queue_put_wait_seconds,
                         }
                     )
 
@@ -140,7 +140,7 @@ class Producer:
                 for record_batch_slice in slice_record_batch(batch, max_record_batch_size_bytes, min_records_per_batch):
                     put_start = time.monotonic()
                     await queue.put(record_batch_slice)
-                    self.queue_put_wait_seconds += time.monotonic() - put_start
+                    self.total_queue_put_wait_seconds += time.monotonic() - put_start
                     self.records_produced += record_batch_slice.num_rows
                     self.bytes_produced += record_batch_slice.nbytes
 

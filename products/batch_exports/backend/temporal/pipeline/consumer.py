@@ -58,11 +58,11 @@ class Consumer:
         self._start_monotonic: float | None = None
         self._next_progress_pct = PROGRESS_LOG_STEP_PCT
 
-        # Stage-attribution counters, reported as span attributes. `queue_get_wait_seconds` is time
-        # spent starved waiting for the producer; `write_seconds` is time spent in the destination
+        # Stage-attribution counters, reported as span attributes. `total_queue_get_wait_seconds` is time
+        # spent starved waiting for the producer; `total_write_seconds` is time spent in the destination
         # write path (`consume_chunk`/`finalize_file`/`finalize`).
-        self.queue_get_wait_seconds: float = 0.0
-        self.write_seconds: float = 0.0
+        self.total_queue_get_wait_seconds: float = 0.0
+        self.total_write_seconds: float = 0.0
 
     @property
     def rows_exported_counter(self) -> temporalio.common.MetricCounter:
@@ -82,8 +82,8 @@ class Consumer:
         self.records_failed_count = 0
         self._start_monotonic = None
         self._next_progress_pct = PROGRESS_LOG_STEP_PCT
-        self.queue_get_wait_seconds = 0.0
-        self.write_seconds = 0.0
+        self.total_queue_get_wait_seconds = 0.0
+        self.total_write_seconds = 0.0
 
     async def start(
         self,
@@ -127,17 +127,17 @@ class Consumer:
 
                     write_start = time.monotonic()
                     await self.consume_chunk(data=chunk)
-                    self.write_seconds += time.monotonic() - write_start
+                    self.total_write_seconds += time.monotonic() - write_start
                     self.bytes_exported_counter.add(chunk_size)
 
                     if is_eof:
                         write_start = time.monotonic()
                         await self.finalize_file()
-                        self.write_seconds += time.monotonic() - write_start
+                        self.total_write_seconds += time.monotonic() - write_start
 
                 write_start = time.monotonic()
                 await self.finalize()
-                self.write_seconds += time.monotonic() - write_start
+                self.total_write_seconds += time.monotonic() - write_start
 
             except Exception:
                 self.logger.exception("Unexpected error occurred while consuming record batches")
@@ -146,14 +146,16 @@ class Consumer:
                 elapsed = time.monotonic() - start_monotonic
                 # What's left after subtracting destination writes and queue starvation is
                 # transformation time, plus a small amount of loop overhead.
-                transform_seconds = max(0.0, elapsed - self.write_seconds - self.queue_get_wait_seconds)
+                total_transform_seconds = max(
+                    0.0, elapsed - self.total_write_seconds - self.total_queue_get_wait_seconds
+                )
                 span.set_attributes(
                     {
                         "batch_export.consumer.records_consumed": self.total_records_count,
                         "batch_export.consumer.bytes_exported": self.total_file_bytes_count,
-                        "batch_export.consumer.queue_get_wait_seconds": self.queue_get_wait_seconds,
-                        "batch_export.consumer.write_seconds": self.write_seconds,
-                        "batch_export.consumer.transform_seconds": transform_seconds,
+                        "batch_export.consumer.total_queue_get_wait_seconds": self.total_queue_get_wait_seconds,
+                        "batch_export.consumer.total_write_seconds": self.total_write_seconds,
+                        "batch_export.consumer.total_transform_seconds": total_transform_seconds,
                     }
                 )
 
@@ -223,7 +225,7 @@ class Consumer:
                 case _:
                     typing.assert_never(wait_result)
 
-            self.queue_get_wait_seconds += time.monotonic() - get_start
+            self.total_queue_get_wait_seconds += time.monotonic() - get_start
 
             self.logger.debug(f"Consuming batch number {self.total_record_batches_count}")
 
