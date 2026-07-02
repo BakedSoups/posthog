@@ -1,4 +1,3 @@
-import time
 import typing
 import asyncio
 
@@ -11,6 +10,7 @@ import posthog.temporal.common.asyncpa as asyncpa
 from posthog.temporal.common.logger import get_write_only_logger
 
 from products.batch_exports.backend.temporal.pipeline.internal_stage import get_base_s3_staging_folder, get_s3_client
+from products.batch_exports.backend.temporal.pipeline.tracing import CumulativeTimer
 from products.batch_exports.backend.temporal.spmc import RecordBatchQueue, slice_record_batch
 from products.batch_exports.backend.temporal.utils import make_retryable_with_exponential_backoff
 
@@ -32,12 +32,11 @@ class Producer:
         self.logger = LOGGER.bind()
         self._task: asyncio.Task | None = None
 
-        # Stage-attribution counters, reported as span attributes. All file readers run on the
-        # same event loop, so plain accumulation is safe. `total_queue_put_wait_seconds` sums the
+        # Stage-attribution counters, reported as span attributes. The put-wait timer sums the
         # time readers spend blocked on `queue.put()` (i.e. downstream backpressure); with up to
         # BATCH_EXPORT_PRODUCER_MAX_CONCURRENT_FILE_READS concurrent readers this is cumulative
         # task-seconds and can exceed wall-clock time.
-        self.total_queue_put_wait_seconds: float = 0.0
+        self._queue_put_wait_timer = CumulativeTimer()
         self.records_produced: int = 0
         self.bytes_produced: int = 0
 
@@ -115,7 +114,7 @@ class Producer:
                         {
                             "batch_export.producer.records_produced": self.records_produced,
                             "batch_export.producer.bytes_produced": self.bytes_produced,
-                            "batch_export.producer.total_queue_put_wait_seconds": self.total_queue_put_wait_seconds,
+                            "batch_export.producer.total_queue_put_wait_seconds": self._queue_put_wait_timer.total_seconds,
                         }
                     )
 
@@ -138,9 +137,8 @@ class Producer:
 
             async for batch in reader:
                 for record_batch_slice in slice_record_batch(batch, max_record_batch_size_bytes, min_records_per_batch):
-                    put_start = time.monotonic()
-                    await queue.put(record_batch_slice)
-                    self.total_queue_put_wait_seconds += time.monotonic() - put_start
+                    with self._queue_put_wait_timer.time():
+                        await queue.put(record_batch_slice)
                     self.records_produced += record_batch_slice.num_rows
                     self.bytes_produced += record_batch_slice.nbytes
 

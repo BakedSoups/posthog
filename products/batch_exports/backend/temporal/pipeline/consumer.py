@@ -12,6 +12,7 @@ from opentelemetry import trace
 from posthog.temporal.common.logger import get_logger, get_write_only_logger
 
 from products.batch_exports.backend.temporal.metrics import get_bytes_exported_metric, get_rows_exported_metric
+from products.batch_exports.backend.temporal.pipeline.tracing import CumulativeTimer
 from products.batch_exports.backend.temporal.pipeline.transformer import ChunkTransformerProtocol
 from products.batch_exports.backend.temporal.pipeline.types import BatchExportResult
 from products.batch_exports.backend.temporal.spmc import RecordBatchQueue, raise_on_task_failure
@@ -58,11 +59,11 @@ class Consumer:
         self._start_monotonic: float | None = None
         self._next_progress_pct = PROGRESS_LOG_STEP_PCT
 
-        # Stage-attribution counters, reported as span attributes. `total_queue_get_wait_seconds` is time
-        # spent starved waiting for the producer; `total_write_seconds` is time spent in the destination
-        # write path (`consume_chunk`/`finalize_file`/`finalize`).
-        self.total_queue_get_wait_seconds: float = 0.0
-        self.total_write_seconds: float = 0.0
+        # Stage-attribution timers, reported as span attributes. Queue-get wait is time spent
+        # starved waiting for the producer; write time is time spent in the destination write
+        # path (`consume_chunk`/`finalize_file`/`finalize`).
+        self._queue_get_wait_timer = CumulativeTimer()
+        self._write_timer = CumulativeTimer()
 
     @property
     def rows_exported_counter(self) -> temporalio.common.MetricCounter:
@@ -82,8 +83,8 @@ class Consumer:
         self.records_failed_count = 0
         self._start_monotonic = None
         self._next_progress_pct = PROGRESS_LOG_STEP_PCT
-        self.total_queue_get_wait_seconds = 0.0
-        self.total_write_seconds = 0.0
+        self._queue_get_wait_timer = CumulativeTimer()
+        self._write_timer = CumulativeTimer()
 
     async def start(
         self,
@@ -125,39 +126,22 @@ class Consumer:
                     chunk_size = len(chunk)
                     self.total_file_bytes_count += chunk_size
 
-                    write_start = time.monotonic()
-                    await self.consume_chunk(data=chunk)
-                    self.total_write_seconds += time.monotonic() - write_start
+                    with self._write_timer.time():
+                        await self.consume_chunk(data=chunk)
                     self.bytes_exported_counter.add(chunk_size)
 
                     if is_eof:
-                        write_start = time.monotonic()
-                        await self.finalize_file()
-                        self.total_write_seconds += time.monotonic() - write_start
+                        with self._write_timer.time():
+                            await self.finalize_file()
 
-                write_start = time.monotonic()
-                await self.finalize()
-                self.total_write_seconds += time.monotonic() - write_start
+                with self._write_timer.time():
+                    await self.finalize()
 
             except Exception:
                 self.logger.exception("Unexpected error occurred while consuming record batches")
                 raise
             finally:
-                elapsed = time.monotonic() - start_monotonic
-                # What's left after subtracting destination writes and queue starvation is
-                # transformation time, plus a small amount of loop overhead.
-                total_transform_seconds = max(
-                    0.0, elapsed - self.total_write_seconds - self.total_queue_get_wait_seconds
-                )
-                span.set_attributes(
-                    {
-                        "batch_export.consumer.records_consumed": self.total_records_count,
-                        "batch_export.consumer.bytes_exported": self.total_file_bytes_count,
-                        "batch_export.consumer.total_queue_get_wait_seconds": self.total_queue_get_wait_seconds,
-                        "batch_export.consumer.total_write_seconds": self.total_write_seconds,
-                        "batch_export.consumer.total_transform_seconds": total_transform_seconds,
-                    }
-                )
+                self._set_stage_attribution_span_attributes(span, elapsed=time.monotonic() - start_monotonic)
 
         self.logger.info(
             f"Finished consuming {self.total_records_count:,} records, {self.total_record_batch_bytes_count / 1024**2:.2f} MiB "
@@ -165,6 +149,23 @@ class Consumer:
             f"Total file MiB: {self.total_file_bytes_count / 1024**2:.2f}"
         )
         return BatchExportResult(self.total_records_count, self.total_file_bytes_count)
+
+    def _set_stage_attribution_span_attributes(self, span: trace.Span, elapsed: float) -> None:
+        """Report where consumer time went as attributes on the consumer span."""
+        write_seconds = self._write_timer.total_seconds
+        queue_get_wait_seconds = self._queue_get_wait_timer.total_seconds
+        # What's left after subtracting destination writes and queue starvation is
+        # transformation time, plus a small amount of loop overhead.
+        transform_seconds = max(0.0, elapsed - write_seconds - queue_get_wait_seconds)
+        span.set_attributes(
+            {
+                "batch_export.consumer.records_consumed": self.total_records_count,
+                "batch_export.consumer.bytes_exported": self.total_file_bytes_count,
+                "batch_export.consumer.total_queue_get_wait_seconds": queue_get_wait_seconds,
+                "batch_export.consumer.total_write_seconds": write_seconds,
+                "batch_export.consumer.total_transform_seconds": transform_seconds,
+            }
+        )
 
     def collect_result(self) -> BatchExportResult:
         """Collect the result of the consumer.
@@ -204,8 +205,8 @@ class Consumer:
 
         while True:
             get_task = asyncio.create_task(queue.get())
-            get_start = time.monotonic()
-            _ = await asyncio.wait((get_task, producer_task), return_when=asyncio.FIRST_COMPLETED)
+            with self._queue_get_wait_timer.time():
+                _ = await asyncio.wait((get_task, producer_task), return_when=asyncio.FIRST_COMPLETED)
 
             wait_result = _WaitResult((get_task.done(), producer_task.done()))
             match wait_result:
@@ -220,12 +221,11 @@ class Consumer:
                         get_task.cancel()
                         break
                     else:
-                        record_batch = await get_task
+                        with self._queue_get_wait_timer.time():
+                            record_batch = await get_task
 
                 case _:
                     typing.assert_never(wait_result)
-
-            self.total_queue_get_wait_seconds += time.monotonic() - get_start
 
             self.logger.debug(f"Consuming batch number {self.total_record_batches_count}")
 
