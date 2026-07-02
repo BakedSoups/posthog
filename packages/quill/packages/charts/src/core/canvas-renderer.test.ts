@@ -10,6 +10,7 @@ import {
     drawLine,
     drawSelectionRect,
     drawTickMarks,
+    resolveAxisLineColor,
 } from './canvas-renderer'
 import type { ChartDrawArgs, ChartTheme } from './types'
 
@@ -686,6 +687,33 @@ describe('hog-charts canvas-renderer', () => {
                 gapValues.size > 0 ? makeDrawContextWithGaps(ctx, labels, gapValues) : makeDrawContext(ctx, labels)
             drawArea(drawCtx, series)
             expect(ctx.fill).toHaveBeenCalledTimes(expectedFillCount)
+        })
+    })
+
+    describe('resolveAxisLineColor — precedence', () => {
+        it.each([
+            {
+                name: 'returns axisLineColor when all three tiers are set',
+                theme: { axisLineColor: '#111111', axisColor: '#222222', gridColor: '#333333' },
+                expected: '#111111',
+            },
+            {
+                name: 'falls back to axisColor when axisLineColor is absent',
+                theme: { axisColor: '#222222', gridColor: '#333333' },
+                expected: '#222222',
+            },
+            {
+                name: 'falls back to gridColor when axisLineColor and axisColor are absent',
+                theme: { gridColor: '#333333' },
+                expected: '#333333',
+            },
+            {
+                name: 'returns undefined when no tier is set',
+                theme: {},
+                expected: undefined,
+            },
+        ])('$name', ({ theme, expected }) => {
+            expect(resolveAxisLineColor(theme as any)).toBe(expected)
         })
     })
 
