@@ -22,7 +22,7 @@ commitment you need to _stay_ enforced under future edits — not for one-off bu
 ## Setup (standalone)
 
 ```sh
-git clone --branch v0.5.3 https://github.com/daniloc/coherence.git /tmp/coherence
+git clone --branch v0.6.0 https://github.com/daniloc/coherence.git /tmp/coherence
 cd /tmp/coherence && npm install && npm run build   # → dist/cli.js (Node ≥22, zero runtime deps)
 ```
 
