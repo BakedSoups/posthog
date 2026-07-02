@@ -108,7 +108,9 @@ def _synthesize(inputs: SynthesizeGroupSummaryInputs) -> SynthesizeGroupSummaryR
     # spans — so the reader has that context in-app and in Slack. Defang links across the whole report
     # AFTER prepending: the header carries the free-text scanner name, so a name with link/image
     # markdown must be neutralized too, not just the LLM body.
-    markdown = strip_external_links_markdown(_summary_header(action, batch.window_start, len(batch.lines)) + markdown)
+    markdown = strip_external_links_markdown(
+        _summary_header(action, batch.window_start, len(batch.lines), batch.window_total) + markdown
+    )
     slack_text = _markdown_to_slack(markdown)
 
     run.synthesized_markdown = markdown
@@ -159,6 +161,9 @@ class _ObservationBatch(NamedTuple):
     lines: list[str]
     observation_ids: list[str]
     window_start: datetime | None
+    # Total SUCCEEDED observations in the window before the cap. When it exceeds the number summarized,
+    # the report only covers a sample — surfaced in the header so the reader knows it isn't exhaustive.
+    window_total: int
 
 
 def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) -> _ObservationBatch:
@@ -169,7 +174,7 @@ def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) 
     selection: dict[str, Any] = action.selection or {}
     scanner_ids = selection.get("scanner_ids") or ([str(action.scanner_id)] if action.scanner_id else [])
     if not scanner_ids:
-        return _ObservationBatch(lines=[], observation_ids=[], window_start=None)
+        return _ObservationBatch(lines=[], observation_ids=[], window_start=None, window_total=0)
 
     window_start = _window_start(team, action, run)
     observations_qs = ReplayObservation.objects.filter(
@@ -180,6 +185,8 @@ def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) 
         created_at__lt=_window_end(run),
     )
 
+    # Count the whole window so the header can say when the summary is only a sample of it (see cap below).
+    window_total = observations_qs.count()
     rows = observations_qs.order_by("-created_at").values_list("id", "scanner_result", "created_at")[:MAX_OBSERVATIONS]
 
     lines: list[str] = []
@@ -204,17 +211,23 @@ def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) 
         # Recorded in lockstep with `lines`: only observations whose summary was actually included.
         observation_ids.append(str(observation_id))
 
-    return _ObservationBatch(lines=lines, observation_ids=observation_ids, window_start=window_start)
+    return _ObservationBatch(
+        lines=lines, observation_ids=observation_ids, window_start=window_start, window_total=window_total
+    )
 
 
-def _summary_header(action: VisionAction, window_start: datetime | None, count: int) -> str:
+def _summary_header(action: VisionAction, window_start: datetime | None, count: int, window_total: int = 0) -> str:
     """A trusted one-line preface stating which scanner this summary is for, how many recordings it
-    covers, and the window's start — the "summary for scans since <prev run>" context the reader needs."""
+    covers, and the window's start — the "summary for scans since <prev run>" context the reader needs.
+    When the window held more observations than the cap, it says so ("sampled N of M") so the reader
+    knows the report covers only a sample of the period, not every observation."""
     # Scanner name is free-text; strip markdown/mrkdwn control chars so it can't garble the bold header
     # (in-app Markdown or the Slack `**`→`*` pass) and collapse any newlines that would break the line.
     raw_name = action.scanner.name if action.scanner_id else ""
     scanner_name = re.sub(r"\s+", " ", re.sub(r"[*_`#]", "", raw_name)).strip() or "your scanner"
     noun = "recording" if count == 1 else "recordings"
+    # When the period held more observations than the cap, only `count` were summarized — say so.
+    coverage = f"sampled {count} of {window_total:,} {noun}" if window_total > count else f"{count} {noun}"
     since = ""
     if window_start is not None:
         tz: tzinfo = UTC
@@ -230,7 +243,7 @@ def _summary_header(action: VisionAction, window_start: datetime | None, count: 
         since = (
             f" since {local.strftime('%b')} {local.day}, {local.year} at {local.strftime('%I:%M %p %Z').lstrip('0')}"
         )
-    return f"**Summary for {scanner_name}** — {count} {noun}{since}\n\n"
+    return f"**Summary for {scanner_name}** — {coverage}{since}\n\n"
 
 
 def _run_synthesis(team: Team, action: VisionAction, lines: list[str]) -> str:

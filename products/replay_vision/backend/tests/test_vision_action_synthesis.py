@@ -131,6 +131,20 @@ class TestVisionActionSynthesis(BaseTest):
         # The header rides into the Slack payload too (bold header → *bold*).
         self.assertIn("*Summary for summarizer*", run.output["slack"])
 
+    def test_header_flags_sampling_when_window_exceeds_cap(self) -> None:
+        # When the period holds more observations than the cap, the header must say the summary covers
+        # only a sample — otherwise a capped summary reads as if it saw everything.
+        for i in range(3):
+            self._observation(f"obs {i}", session_id=f"s{i}")
+        action = self._action()
+        run = self._run_for(action)
+
+        with patch(f"{_SYNTH_PATH}.MAX_OBSERVATIONS", 2):
+            self._synthesize(action, run)
+
+        run.refresh_from_db()
+        self.assertIn("sampled 2 of 3 recordings", run.synthesized_markdown)
+
     def test_summary_header_sanitizes_scanner_name(self) -> None:
         # A scanner name is free text; markdown/mrkdwn control chars must be stripped so they can't
         # garble the bold header (the "**" bold regex breaks on an interior "*").
