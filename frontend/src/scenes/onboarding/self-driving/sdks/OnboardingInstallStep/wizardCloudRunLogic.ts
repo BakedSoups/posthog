@@ -4,6 +4,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 
 import api, { ApiError } from 'lib/api'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
+import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -51,7 +52,14 @@ export const wizardCloudRunLogic = kea<wizardCloudRunLogicType>([
             sdksLogic,
             ['selectedSDK'],
         ],
-        actions: [integrationsLogic, ['loadIntegrations'], activeCloudRunLogic, ['setActiveCloudRun']],
+        actions: [
+            integrationsLogic,
+            ['loadIntegrations'],
+            activeCloudRunLogic,
+            ['setActiveCloudRun'],
+            eventUsageLogic,
+            ['reportContextOnboardingCloudRunQueued'],
+        ],
     })),
     actions({
         setSelectedRepository: (repository: string | null) => ({ repository }),
@@ -143,6 +151,8 @@ export const wizardCloudRunLogic = kea<wizardCloudRunLogicType>([
                 )
                 actions.setCloudRunHandle(task_id, run_id)
                 actions.setActiveCloudRun(task_id, run_id, new Date().toISOString())
+                // Frontend side of the kickoff, pairing with the backend `task_run_created` (GROW-89).
+                actions.reportContextOnboardingCloudRunQueued({ taskId: task_id, runId: run_id, repository })
                 actions.startCloudRunSuccess()
             } catch (e) {
                 const detail = e instanceof ApiError ? e.detail : null
