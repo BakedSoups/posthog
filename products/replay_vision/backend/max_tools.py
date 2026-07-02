@@ -65,8 +65,8 @@ def describe_scanner_outcome(output: dict[str, Any]) -> str | None:
     """Short type-specific descriptor (verdict / score / tags / title) for a persisted model_output.
 
     This is the observation's *outcome* — what the scanner concluded — as distinct from the `reasoning`
-    prose. Prepended to each formatted line so a reader (Max, or the group-summary model) sees the result
-    directly instead of inferring it from the reasoning text.
+    prose. Each call site leads its formatted line with this (Max brackets it, the group summary prefixes
+    it) so a reader sees the result directly instead of inferring it from the reasoning text.
     """
     scanner_type = output.get("scanner_type")
     if scanner_type == ScannerType.MONITOR and output.get("verdict") is not None:
@@ -638,8 +638,9 @@ class SearchReplayVisionObservationsTool(MaxTool):
             # Summarizer rows have no `reasoning`; fall back to the facets we did embed.
             explanation = output.get("intent") or output.get("outcome") or ""
         # All of reasoning, descriptor (freeform tags), session_id (client-settable) and scanner name are
-        # untrusted, but they don't need per-field defanging here — `_as_untrusted_data` defangs the whole block.
-        clean = _EVENT_ID_CITATION_RE.sub("", explanation).strip()[:_SEARCH_SNIPPET_LIMIT]
+        # untrusted, but they don't need per-field defanging here — `_as_untrusted_data` defangs the whole
+        # block. Collapse whitespace so a match stays one line and can't forge extra result lines.
+        clean = re.sub(r"\s+", " ", _EVENT_ID_CITATION_RE.sub("", explanation)).strip()[:_SEARCH_SNIPPET_LIMIT]
 
         prefix = f"{obs.created_at:%Y-%m-%d}"
         session = str(obs.session_id)

@@ -188,16 +188,17 @@ def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) 
         output = scanner_result.get("model_output") if isinstance(scanner_result, dict) else None
         if not isinstance(output, dict):
             continue
-        # Summarizers emit `summary`; monitor/classifier/scorer emit `reasoning` (+ verdict/tags/score).
-        # Fall back to reasoning so a group summary works on any scanner type — otherwise a non-summarizer
-        # action skips as empty.
+        # Summarizers emit `summary`; monitor/classifier/scorer emit only `reasoning`. Fall back to
+        # reasoning (an empty summary counts as absent) so a group summary works on any scanner type —
+        # otherwise a non-summarizer action skips as empty. Each line then leads with the scanner's
+        # outcome (verdict / score / tags, or the summarizer's title) so the model reads what the
+        # observation concluded rather than inferring it from the prose.
         text = output.get("summary") or output.get("reasoning")
         if not isinstance(text, str) or not text.strip():
             continue
-        clean = _EVENT_ID_CITATION_RE.sub("", text).strip()
-        # Lead each line with the scanner's actual outcome (verdict / score / tags, or the summarizer's
-        # title) so the group-summary model reads what each observation concluded rather than inferring it
-        # from the reasoning prose.
+        # Collapse to a single line: keeps the feed one-observation-per-line and stops recording-derived
+        # text from forging extra descriptor-bearing lines inside the untrusted fence.
+        clean = re.sub(r"\s+", " ", _EVENT_ID_CITATION_RE.sub("", text)).strip()
         descriptor = describe_scanner_outcome(output)
         lines.append(f"- ({created_at:%Y-%m-%d}) {f'{descriptor}: ' if descriptor else ''}{clean}")
         # Recorded in lockstep with `lines`: only observations whose summary was actually included.
