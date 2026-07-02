@@ -76,6 +76,14 @@ from ..logic.internal_jwt import AgentInternalAudience, encode_agent_internal_jw
 from ..logic.janitor_client import JanitorClient, JanitorClientError, default_client
 from ..logic.kernel_skills import all_kernel_skill_ids, kernel_skills_for
 from ..logic.posthog_identity_app import provision_posthog_identity_apps
+from ..logic.skill_editing import (
+    LLMSkill,
+    assert_skills_writable,
+    create_store_skill,
+    publish_skill_body,
+    publish_skill_md_edit,
+    store_skill_exists,
+)
 from ..logic.skill_resolution import assert_skill_refs_readable, resolve_skill_ref, stamp_skill_provenance
 from ..logic.spec_schema import missing_required_secrets
 from ..models import AgentApplication, AgentIdentityCredential, AgentRevision
@@ -89,6 +97,7 @@ from .serializers import (
     NewDraftRevisionRequestSerializer,
     PreviewProxyInvokeRequestSerializer,
     PromoteRevisionRequestSerializer,
+    RevisionNotDraftErrorSerializer,
     SetEnvKeyRequestSerializer,
     SetEnvRequestSerializer,
     SetSkillRefsRequestSerializer,
@@ -2231,12 +2240,21 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         return Response(self._call(_janitor().delete_tool, str(revision.id), tool_id))
 
     # ── editable .md surface: per-file PUT + bulk import ────────────────
-    # Wraps the typed bundle proxy for the configuration-pane editor and
-    # the bulk-paste migration dialog. Both are draft-only — once a
-    # revision is frozen (ready/live/archived) the stamped bundle sha is
-    # the source of truth and the working copy must not move underneath
-    # it. 409 matches what the janitor itself returns for non-draft on
-    # the underlying typed bundle routes.
+    # Author surface for the configuration-pane editor and the bulk-paste
+    # migration dialog. `agent.md` writes proxy to the draft bundle via the
+    # janitor. Skill writes are store-backed: freeze materializes
+    # `skill_refs` from the skill store and sweeps everything else out of
+    # `skills/`, so a draft-bundle write could never stick — instead an
+    # edit publishes a new version of the referenced store skill and
+    # re-pins the draft's ref to it (see logic/skill_editing.py). Both
+    # endpoints are draft-only — once a revision is frozen
+    # (ready/live/archived) the stamped bundle sha is the source of truth
+    # and neither the bundle nor the refs may move underneath it.
+
+    _BUNDLE_EDIT_409_RESPONSE = OpenApiResponse(
+        response=RevisionNotDraftErrorSerializer,
+        description="The revision is frozen (ready/live/archived); clone a new draft and edit that instead.",
+    )
 
     def _require_draft_or_409(self, revision: AgentRevision) -> Response | None:
         if revision.state == "draft":
@@ -2252,26 +2270,77 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             status=status.HTTP_409_CONFLICT,
         )
 
-    def _find_existing_skill(self, revision: AgentRevision, skill_id: str) -> dict[str, Any] | None:
-        """Return the bundle's skill entry with this id, or None."""
-        bundle_payload = self._call(_janitor().get_bundle, str(revision.id))
-        for entry in (bundle_payload.get("bundle") or {}).get("skills") or []:
-            if isinstance(entry, dict) and entry.get("id") == skill_id:
-                return entry
+    def _locked_repin_skill_refs(
+        self,
+        revision: AgentRevision,
+        published_by_alias: dict[str, LLMSkill],
+        appended_refs: list[dict[str, Any]] | None = None,
+    ) -> Response | None:
+        """Re-pin edited refs (and append new ones) under a row lock, re-checking
+        draft state — a concurrent freeze could have sealed the revision since
+        the unlocked gate, and writing refs onto a frozen row would desync the
+        column from the sealed bundle (mirrors `set_skill_refs`). Returns the
+        409 response when frozen, None on success. Store versions already
+        published stay valid either way — they're append-only and merely go
+        unreferenced.
+        """
+        with transaction.atomic(using=WRITER_DB):
+            locked = AgentRevision.all_teams.using(WRITER_DB).select_for_update().get(pk=revision.pk)
+            if locked.state != "draft":
+                return self._require_draft_or_409(locked)
+            refs = [dict(r) for r in (locked.skill_refs or [])]
+            for ref in refs:
+                published = published_by_alias.get(ref.get("alias"))
+                if published is not None:
+                    ref["version"] = published.version
+                    ref["source_version_id"] = str(published.id)
+            refs.extend(appended_refs or [])
+            locked.skill_refs = refs
+            locked.save(update_fields=["skill_refs"])
         return None
+
+    def _publish_referenced_skill_edit(
+        self, request: Request, revision: AgentRevision, alias: str, content: str
+    ) -> Response | None:
+        """Publish edited SKILL.md content as a new store version and re-pin the
+        draft's ref to it. Returns the 409 response if the revision froze
+        concurrently, None on success."""
+        if alias in all_kernel_skill_ids():
+            raise ValidationError(
+                f"Skill '{alias}' is a platform kernel skill — its content is code-locked and cannot be edited."
+            )
+        ref = next((r for r in (revision.skill_refs or []) if r.get("alias") == alias), None)
+        name = ref.get("from_template") if ref else None
+        if not isinstance(name, str) or not name:
+            raise ValidationError(
+                f"Skill '{alias}' is not referenced by this revision. Add it via the skill_refs "
+                "endpoint or bundle/import/ first."
+            )
+        assert_skills_writable(
+            self.team,
+            [name],
+            scopes=get_authenticator_scopes(getattr(request, "successful_authenticator", None)),
+            user_access_control=self.user_access_control,
+        )
+        published = publish_skill_md_edit(self.team, user=cast(User, request.user), skill_name=name, content=content)
+        return self._locked_repin_skill_refs(revision, {alias: published})
 
     @extend_schema(
         request=UpdateBundleFileRequestSerializer,
-        responses=AgentRevisionSerializer,
+        responses={200: AgentRevisionSerializer, 409: _BUNDLE_EDIT_409_RESPONSE},
     )
     @action(detail=True, methods=["put"], url_path="bundle/file")
     def update_bundle_file(self, request: Request, **kwargs) -> Response:
-        """Update one `.md` file on a draft revision's bundle.
+        """Update one `.md` file on a draft revision.
 
-        `path` must be `agent.md` or `skills/<id>/SKILL.md` for a skill id
-        already present in the bundle. Tool source / schema editing is out
-        of scope here — use the per-tool endpoints. Returns the updated
-        revision so the caller can refresh its cache in one round-trip.
+        `agent.md` writes go to the draft bundle. `skills/<id>/SKILL.md`
+        writes are store-backed — skills are materialized from the skill
+        store at freeze, so the edit publishes a new version of the
+        referenced store skill and re-pins the draft's `skill_refs` entry
+        to it. `<id>` must be a ref alias on this revision; add new skills
+        via `bundle/import/` or `skill_refs`. Tool source / schema editing
+        is out of scope here — use the per-tool endpoints. Returns the
+        updated revision so the caller can refresh in one round-trip.
         """
         revision: AgentRevision = self.get_object()
         # Gate on draft state before validating the payload so a non-draft
@@ -2289,29 +2358,8 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if path == "agent.md":
             self._call(_janitor().put_agent_md, str(revision.id), content)
         elif (match := _SKILL_BODY_PATH_REGEX.match(path)) is not None:
-            skill_id = match.group(1)
-            # The skill must already exist — adding a brand-new one flows
-            # through the import endpoint, which is where description-on-
-            # first-add is gated. Resolve existence via the actual bundle
-            # (drafts carry an empty spec.skills[]; the array is populated
-            # at freeze), so "does this skill exist" = "is there a SKILL.md
-            # for it on disk".
-            existing_skill = self._find_existing_skill(revision, skill_id)
-            if existing_skill is None:
-                raise ValidationError(
-                    f"Skill '{skill_id}' is not in this revision's bundle. "
-                    "Add new skills via the bundle/import/ endpoint."
-                )
-            # The janitor's PUT skill requires `description` but doesn't
-            # persist it (the bundle reader re-derives it from the body at
-            # read time). Forward the existing description so the contract
-            # stays honest about what's actually changing.
-            self._call(
-                _janitor().put_skill,
-                str(revision.id),
-                skill_id,
-                {"description": existing_skill.get("description") or "Skill", "body": content},
-            )
+            if (resp := self._publish_referenced_skill_edit(request, revision, match.group(1), content)) is not None:
+                return resp
         else:
             raise ValidationError(
                 f"Path '{path}' is not editable through this endpoint. "
@@ -2323,17 +2371,20 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @extend_schema(
         request=ImportBundleRequestSerializer,
-        responses=AgentRevisionSerializer,
+        responses={200: AgentRevisionSerializer, 409: _BUNDLE_EDIT_409_RESPONSE},
     )
     @action(detail=True, methods=["post"], url_path="bundle/import")
     def import_bundle(self, request: Request, **kwargs) -> Response:
         """Bulk-merge a set of `.md` files into a draft revision.
 
-        Sets `agent_md` if present, and merges `skills[]` by id (overwrites
-        body — and description when supplied — for existing ids; appends a
-        new skill for unknown ids). Skills not mentioned are left alone, so
-        the import is safe to retry. Draft-only; non-draft revisions return
-        409 untouched.
+        Sets `agent_md` on the draft bundle if present. `skills[]` are
+        store-backed and merge by `id`: an id already referenced by the
+        draft publishes a new version of its store skill; an unreferenced
+        id attaches the store skill of that name (publishing the payload's
+        body to it), or creates it when no such skill exists — and each
+        ref is (re-)pinned to the published version. Skills not mentioned
+        are left alone, so the import is safe to retry. Draft-only;
+        non-draft revisions return 409 untouched.
         """
         revision: AgentRevision = self.get_object()
         # Gate on draft state before validating the payload so a non-draft
@@ -2348,11 +2399,12 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         agent_md = body.validated_data.get("agent_md")
         skills = body.validated_data.get("skills") or []
 
-        # Validate every skill id up-front so a single bad id rejects the
-        # whole request before we mutate anything — callers expect "all-or-
-        # nothing" semantics for the bulk paste, otherwise a partial write
-        # leaves the bundle in an in-between state the UI can't easily
-        # explain.
+        # Validate everything up-front so a single bad entry rejects the whole
+        # request before anything is published — callers expect "all-or-nothing"
+        # semantics for the bulk paste. (Store publishes are append-only, so a
+        # mid-flight failure can't corrupt existing versions, but half an
+        # import is still a state the UI can't easily explain.)
+        seen_ids: set[str] = set()
         for skill in skills:
             skill_id = skill["id"]
             if not _RESOURCE_ID_REGEX.match(skill_id):
@@ -2360,37 +2412,77 @@ class AgentRevisionViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     f"Skill id '{skill_id}' is invalid. Use lowercase letters, "
                     "digits, hyphens, or underscores; must start and end with [a-z0-9]."
                 )
+            if skill_id in seen_ids:
+                raise ValidationError(f"Skill id '{skill_id}' appears more than once in the import payload.")
+            seen_ids.add(skill_id)
+        kernel_collisions = sorted(seen_ids & all_kernel_skill_ids())
+        if kernel_collisions:
+            raise ValidationError(
+                f"Skill id(s) {kernel_collisions} collide with platform kernel skills — pick different ids."
+            )
 
-        # Resolve "exists?" via the bundle — drafts have an empty
-        # spec.skills[] until freeze, so that array can't be the source of
-        # truth here.
-        existing_skills_by_id: dict[str, dict[str, Any]] = {}
-        if skills:
-            bundle_payload = self._call(_janitor().get_bundle, str(revision.id))
-            for entry in (bundle_payload.get("bundle") or {}).get("skills") or []:
-                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                    existing_skills_by_id[entry["id"]] = entry
-
-        # New skills must carry a description — the typed bundle contract
-        # requires one and there's no existing entry to fall back to.
+        # Plan each entry against the refs and the store: an id already
+        # referenced by the draft targets its ref's store skill; anything else
+        # targets (or creates) the store skill of the same name and appends a
+        # ref. New store skills must carry a description — there's no current
+        # version to fall back to.
+        refs_by_alias = {r.get("alias"): r for r in (revision.skill_refs or [])}
+        plan: list[tuple[dict[str, Any], str, bool]] = []  # (payload entry, store name, exists in store)
         for skill in skills:
             skill_id = skill["id"]
-            if skill_id not in existing_skills_by_id and not skill.get("description"):
+            ref = refs_by_alias.get(skill_id)
+            name = ref.get("from_template") if ref is not None else skill_id
+            if not isinstance(name, str) or not name:
+                raise ValidationError(f"Skill reference '{skill_id}' on this revision is malformed.")
+            exists = ref is not None or store_skill_exists(self.team, name)
+            if not exists and not skill.get("description"):
                 raise ValidationError(f"Skill '{skill_id}' is new — `description` is required when adding a skill.")
+            plan.append((skill, name, exists))
+
+        appended_count = sum(1 for entry, _, _ in plan if entry["id"] not in refs_by_alias)
+        if len(revision.skill_refs or []) + appended_count > MAX_SKILL_REFS:
+            raise ValidationError(f"A revision may reference at most {MAX_SKILL_REFS} store skills.")
+
+        if plan:
+            assert_skills_writable(
+                self.team,
+                [name for _, name, _ in plan],
+                scopes=get_authenticator_scopes(getattr(request, "successful_authenticator", None)),
+                user_access_control=self.user_access_control,
+            )
+
+        published_by_alias: dict[str, LLMSkill] = {}
+        appended_refs: list[dict[str, Any]] = []
+        user = cast(User, request.user)
+        for skill, name, exists in plan:
+            skill_id = skill["id"]
+            if exists:
+                published = publish_skill_body(
+                    self.team, user=user, skill_name=name, body=skill["body"], description=skill.get("description")
+                )
+            else:
+                published = create_store_skill(
+                    self.team, user=user, name=name, description=skill["description"], body=skill["body"]
+                )
+            published_by_alias[skill_id] = published
+            if skill_id not in refs_by_alias:
+                appended_refs.append(
+                    {
+                        "from_template": name,
+                        "alias": skill_id,
+                        "version": published.version,
+                        "source_version_id": str(published.id),
+                    }
+                )
+
+        if (
+            published_by_alias
+            and (resp := self._locked_repin_skill_refs(revision, published_by_alias, appended_refs)) is not None
+        ):
+            return resp
 
         if agent_md is not None:
             self._call(_janitor().put_agent_md, str(revision.id), agent_md)
-
-        for skill in skills:
-            skill_id = skill["id"]
-            existing = existing_skills_by_id.get(skill_id) or {}
-            description = skill.get("description") or existing.get("description") or "Skill"
-            self._call(
-                _janitor().put_skill,
-                str(revision.id),
-                skill_id,
-                {"description": description, "body": skill["body"]},
-            )
 
         revision.refresh_from_db()
         return Response(AgentRevisionSerializer(revision, context=self.get_serializer_context()).data)

@@ -820,12 +820,16 @@ export const getAgentApplicationsRevisionsBundleFileUpdateUrl = (
 }
 
 /**
- * Update one `.md` file on a draft revision's bundle.
+ * Update one `.md` file on a draft revision.
  *
- * `path` must be `agent.md` or `skills/<id>/SKILL.md` for a skill id
- * already present in the bundle. Tool source / schema editing is out
- * of scope here — use the per-tool endpoints. Returns the updated
- * revision so the caller can refresh its cache in one round-trip.
+ * `agent.md` writes go to the draft bundle. `skills/<id>/SKILL.md`
+ * writes are store-backed — skills are materialized from the skill
+ * store at freeze, so the edit publishes a new version of the
+ * referenced store skill and re-pins the draft's `skill_refs` entry
+ * to it. `<id>` must be a ref alias on this revision; add new skills
+ * via `bundle/import/` or `skill_refs`. Tool source / schema editing
+ * is out of scope here — use the per-tool endpoints. Returns the
+ * updated revision so the caller can refresh in one round-trip.
  */
 export const agentApplicationsRevisionsBundleFileUpdate = async (
     projectId: string,
@@ -856,11 +860,14 @@ export const getAgentApplicationsRevisionsBundleImportCreateUrl = (
 /**
  * Bulk-merge a set of `.md` files into a draft revision.
  *
- * Sets `agent_md` if present, and merges `skills[]` by id (overwrites
- * body — and description when supplied — for existing ids; appends a
- * new skill for unknown ids). Skills not mentioned are left alone, so
- * the import is safe to retry. Draft-only; non-draft revisions return
- * 409 untouched.
+ * Sets `agent_md` on the draft bundle if present. `skills[]` are
+ * store-backed and merge by `id`: an id already referenced by the
+ * draft publishes a new version of its store skill; an unreferenced
+ * id attaches the store skill of that name (publishing the payload's
+ * body to it), or creates it when no such skill exists — and each
+ * ref is (re-)pinned to the published version. Skills not mentioned
+ * are left alone, so the import is safe to retry. Draft-only;
+ * non-draft revisions return 409 untouched.
  */
 export const agentApplicationsRevisionsBundleImportCreate = async (
     projectId: string,
