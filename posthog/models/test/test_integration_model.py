@@ -20,6 +20,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 from rest_framework.exceptions import ValidationError
 
+from posthog.egress.github.transport import GitHubRateLimitError, raise_if_github_rate_limited
 from posthog.models.github_integration_base import GITHUB_BRANCH_CACHE_TTL_SECONDS, GITHUB_REPOSITORY_CACHE_TTL_SECONDS
 from posthog.models.instance_setting import set_instance_setting
 from posthog.models.integration import (
@@ -33,7 +34,6 @@ from posthog.models.integration import (
     EmailIntegration,
     GitHubIntegration,
     GitHubIntegrationError,
-    GitHubRateLimitError,
     GoogleCloudIntegration,
     GoogleCloudServiceAccountIntegration,
     Integration,
@@ -44,7 +44,6 @@ from posthog.models.integration import (
     S3CredentialIntegrationError,
     SlackIntegration,
     invalidate_github_repository_caches_for_installation,
-    raise_if_github_rate_limited,
 )
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
@@ -1176,7 +1175,7 @@ class TestGitHubIntegrationModel(BaseTest):
             ),
         ]
     )
-    @patch("posthog.models.github_integration_base.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     def test_github_api_request_metrics_include_integration_and_rate_limit_headers(
         self,
         _name: str,
@@ -1237,7 +1236,7 @@ class TestGitHubIntegrationModel(BaseTest):
             == expected_reset
         )
 
-    @patch("posthog.models.github_integration_base.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     def test_github_api_request_metrics_include_request_exceptions(self, mock_get):
         integration = self.create_integration(
             {"installation_id": "INSTALL", "account": {"name": "PostHog"}},
@@ -1356,7 +1355,7 @@ class TestGitHubIntegrationModel(BaseTest):
         integration.refresh_from_db()
         assert integration.errors == ""
 
-    @patch("posthog.models.github_integration_base.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_list_repositories_retries_transient_non_json_response(self, _mock_expired, mock_get):
         integration = self.create_integration(
@@ -1388,7 +1387,7 @@ class TestGitHubIntegrationModel(BaseTest):
         assert has_more is False
         assert mock_get.call_count == 2
 
-    @patch("posthog.models.github_integration_base.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_list_repositories_raises_after_repeated_transient_non_json(self, _mock_expired, mock_get):
         integration = self.create_integration(
@@ -1411,7 +1410,7 @@ class TestGitHubIntegrationModel(BaseTest):
 
         assert mock_get.call_count == 2
 
-    @patch("posthog.models.github_integration_base.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_list_all_repositories_raises_when_later_page_fails(self, _mock_expired, mock_get):
         integration = self.create_integration(
@@ -1975,8 +1974,13 @@ class TestGitHubIntegrationModel(BaseTest):
 
     # --- exception hierarchy ---
 
-    def test_github_rate_limit_error_is_integration_error(self):
-        assert isinstance(GitHubRateLimitError("test"), GitHubIntegrationError)
+    def test_github_rate_limit_error_is_egress_error_not_fatal_integration_error(self):
+        # Deliberately NOT a GitHubIntegrationError: a transient rate limit is retryable, not a fatal
+        # integration failure, and it lives in the egress layer. Backoff filters key off these fields.
+        err = GitHubRateLimitError("test", retry_after=45)
+        assert not isinstance(err, GitHubIntegrationError)
+        assert err.is_rate_limit is True
+        assert err.retry_after_seconds == 45.0
 
     # --- get_access_token ---
 
@@ -2030,7 +2034,7 @@ class TestGitHubIntegrationGhApiGet(BaseTest):
             sensitive_config={"access_token": "ACCESS_TOKEN"},
         )
 
-    @patch("posthog.models.integration.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_returns_parsed_json_body(self, _mock_expired, mock_get):
         ok = MagicMock()
@@ -2042,7 +2046,7 @@ class TestGitHubIntegrationGhApiGet(BaseTest):
         body = GitHubIntegration(integration)._gh_api_get("/repos/PostHog/posthog", endpoint="/repos/{owner}/{repo}")
         assert body == {"default_branch": "main"}
 
-    @patch("posthog.models.integration.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_retries_once_on_transient_5xx(self, _mock_expired, mock_get):
         transient = MagicMock()
@@ -2058,7 +2062,7 @@ class TestGitHubIntegrationGhApiGet(BaseTest):
         assert body == {"ok": True}
         assert mock_get.call_count == 2
 
-    @patch("posthog.models.integration.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_raises_rate_limit_error_on_secondary_limit(self, _mock_expired, mock_get):
         resp = MagicMock()
@@ -2073,7 +2077,7 @@ class TestGitHubIntegrationGhApiGet(BaseTest):
         assert excinfo.value.is_rate_limit is True
         assert excinfo.value.retry_after_seconds == 5.0
 
-    @patch("posthog.models.integration.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_detects_secondary_limit_from_body_when_headers_missing(self, _mock_expired, mock_get):
         resp = MagicMock()
@@ -2089,7 +2093,7 @@ class TestGitHubIntegrationGhApiGet(BaseTest):
         assert excinfo.value.is_rate_limit is True
         assert excinfo.value.retry_after_seconds == 60.0
 
-    @patch("posthog.models.integration.requests.get")
+    @patch("posthog.egress.transport.transport.requests.request")
     @patch("posthog.models.integration.GitHubIntegration.refresh_access_token")
     @patch("posthog.models.integration.GitHubIntegration.access_token_expired", return_value=False)
     def test_refreshes_token_on_401(self, _mock_expired, mock_refresh, mock_get):
