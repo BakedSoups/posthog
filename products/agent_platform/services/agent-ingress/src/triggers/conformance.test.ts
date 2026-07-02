@@ -455,6 +455,15 @@ describe('trigger-module conformance suite', () => {
                 Boolean(f?.signing)
         )
 
+        // Floor, same rationale as the fixture-totality ratchet above: `it.each`
+        // over an empty projection registers zero cases and the invariant below
+        // passes vacuously green. Pin the current declarer count so a fixture
+        // dropping its `signing` block reds here loudly instead of silently
+        // disabling signature verification coverage. (Only slack signs today.)
+        it('at least the known fixtures declare signing (floor: 1)', () => {
+            expect(fixtures.length).toBeGreaterThanOrEqual(1)
+        })
+
         it.each(fixtures)('$type: unresolvable signing secret → 5xx, never a 2xx', async (fx) => {
             const dep = await fx.deployHappy()
             const unconfiguredApp = buildTestApp({
@@ -488,6 +497,14 @@ describe('trigger-module conformance suite', () => {
                 expectedContentAfterMislabel: NonNullable<ConformanceFixture['expectedContentAfterMislabel']>
             } => Boolean(f?.mislabeledRequest)
         )
+
+        // Floor: every body-bearing trigger (chat, webhook, mcp, slack) declares
+        // the mislabeled-body case today. Pin that count so dropping any one from
+        // this projection reds here rather than quietly shrinking the coverage
+        // that keeps a urlencoded-mislabel from being acked-while-dropped.
+        it('at least the known body-bearing fixtures declare the mislabeled case (floor: 4)', () => {
+            expect(fixtures.length).toBeGreaterThanOrEqual(4)
+        })
 
         it.each(fixtures)(
             '$type: a JSON body mislabeled as application/x-www-form-urlencoded is rejected explicitly or processed correctly — never acked while dropped',
@@ -566,6 +583,13 @@ describe('trigger-module conformance suite', () => {
                 Boolean(f?.allowlist)
         )
 
+        // Floor: only slack carries an allowlist today. Pin it so dropping the
+        // block collapses to a red here, not a silently-green empty it.each that
+        // would stop asserting an authenticated-but-dropped event acks 2xx.
+        it('at least the known fixtures declare an allowlist (floor: 1)', () => {
+            expect(fixtures.length).toBeGreaterThanOrEqual(1)
+        })
+
         it.each(fixtures)('$type: allowlist miss → 2xx ack with drop indication, never a 4xx', async (fx) => {
             const dep = await fx.allowlist.deployRejecting()
             const nonce = randomUUID().slice(0, 8)
@@ -587,6 +611,13 @@ describe('trigger-module conformance suite', () => {
         const fixtures = Object.values(CONFORMANCE_FIXTURES).filter(
             (f): f is ConformanceFixture & { dedup: NonNullable<ConformanceFixture['dedup']> } => Boolean(f?.dedup)
         )
+
+        // Floor: webhook and slack both assert redelivery collapses to one
+        // enqueue. Pin the count so losing either declarer reds here instead of
+        // thinning dedup coverage unnoticed.
+        it('at least the known fixtures declare dedup (floor: 2)', () => {
+            expect(fixtures.length).toBeGreaterThanOrEqual(2)
+        })
 
         it.each(fixtures)('$type: the same event delivered twice → a single session', async (fx) => {
             const dep = await fx.deployHappy()

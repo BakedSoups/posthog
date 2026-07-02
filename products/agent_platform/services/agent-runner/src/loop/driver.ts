@@ -1435,6 +1435,12 @@ function sanitizingStreamFn(base: StreamFn, safeToOriginal: Map<string, string>)
 export function sanitizeOutboundContext<T extends { tools?: Array<{ name: string }>; messages?: Message[] }>(
     context: T
 ): T {
+    // This builds the provider-wire projection (the tool schemas the model
+    // sees), NOT the executable dispatch array. The `{ ...t }` spread drops the
+    // gate brand (`assertToolsGated`'s module-private Symbol), which is correct
+    // here — nothing dispatches off this object; execution runs the original
+    // branded `tools` the driver already asserted. If you ever route execution
+    // through the sanitized result, re-gate it first or you reopen fail-open.
     return {
         ...context,
         tools: context.tools?.map((t) => ({ ...t, name: providerSafeName(t.name) })),

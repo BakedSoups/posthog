@@ -49,13 +49,25 @@ export function gatewayAuthHeader(token: string): { Authorization: string } {
 export const GATEWAY_REQUEST_ID_HEADER = 'x-request-id'
 
 /**
+ * Charset a gateway settlement id is allowed to contain before it's
+ * interpolated into the `GET /v1/usage/{id}` path — a request that carries the
+ * gateway auth bearer. The id is server-minted, so this is defense-in-depth,
+ * not input trust: an id with a `/`, `?`, whitespace or control char (a
+ * misbehaving gateway, a proxy that rewrote the header) must not be able to
+ * reshape that authed URL. Anything outside this is treated as "no id".
+ */
+const GATEWAY_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]+$/
+
+/**
  * Pull the gateway's settlement id off a dispatch response's headers.
  * Returns `undefined` when the gateway didn't stamp one (misroute, header
- * stripped by an intermediary) — callers must treat that as "skip the
- * settled-cost fetch for this turn", never fall back to a locally-chosen id.
+ * stripped by an intermediary) or stamped one that fails the safe-charset
+ * check — callers must treat that as "skip the settled-cost fetch for this
+ * turn", never fall back to a locally-chosen id.
  */
 export function extractGatewayRequestId(headers: Record<string, string | undefined>): string | undefined {
-    return headers[GATEWAY_REQUEST_ID_HEADER] || undefined
+    const id = headers[GATEWAY_REQUEST_ID_HEADER]
+    return id && GATEWAY_REQUEST_ID_PATTERN.test(id) ? id : undefined
 }
 
 /**
@@ -83,26 +95,35 @@ export interface GatewaySettledCost {
 
 /**
  * Parse a settled-usage response into a provenance-tagged cost. Returns
- * `null` on a non-finite wire value (NaN, empty string) — callers already
- * treat a failed/empty usage fetch as "this turn's cost stays unknown",
- * never as "fall back to an estimate".
+ * `null` when the wire value is absent, blank, non-numeric, or negative —
+ * callers already treat a failed/empty usage fetch as "this turn's cost stays
+ * unknown", never as "fall back to an estimate". Blank is called out because
+ * `Number('') === 0`: without the guard an empty `cost_usd` would settle as a
+ * real $0 billed rather than an unknown. A negative cost isn't a settlement
+ * this pipeline models (analytics reports spend, not credits), so it's dropped
+ * to unknown too.
  */
 export function gatewaySettledCost(usage: Pick<GatewayUsage, 'cost_usd'>): GatewaySettledCost | null {
+    if (typeof usage.cost_usd === 'string' && usage.cost_usd.trim() === '') {
+        return null
+    }
     const usd = Number(usage.cost_usd)
-    return Number.isFinite(usd) ? { source: 'gateway', usd } : null
+    return Number.isFinite(usd) && usd >= 0 ? { source: 'gateway', usd } : null
 }
 
 /**
  * The single point that decides whether a cost figure is allowed to reach
- * analytics. Throws on anything that isn't `source: 'gateway'` with a finite
- * `usd` — including a plausible-looking object that bypassed the type system
- * via a cast — so the pi-estimate-leak bug class can't come back through an
- * `as GatewaySettledCost`. Callers (the analytics sinks) catch around this
+ * analytics. Throws on anything that isn't `source: 'gateway'` with a finite,
+ * non-negative `usd` — including a plausible-looking object that bypassed the
+ * type system via a cast — so the pi-estimate-leak bug class can't come back
+ * through an `as GatewaySettledCost`. Negative is rejected because analytics
+ * reports spend, not credits; a `-5` reaching `$ai_total_cost_usd` would
+ * under-count the real bill. Callers (the analytics sinks) catch around this
  * the same way they already catch-and-log capture failures, so a rejected
  * event is dropped, not fatal to the whole batch.
  */
 export function assertGatewayProvenance(cost: { source?: unknown; usd?: unknown }): GatewaySettledCost {
-    if (cost.source !== 'gateway' || typeof cost.usd !== 'number' || !Number.isFinite(cost.usd)) {
+    if (cost.source !== 'gateway' || typeof cost.usd !== 'number' || !Number.isFinite(cost.usd) || cost.usd < 0) {
         throw new Error(`gateway-wire: refusing non-gateway cost provenance (source=${String(cost.source)})`)
     }
     return { source: 'gateway', usd: cost.usd }

@@ -19,7 +19,7 @@ from django.core.exceptions import ImproperlyConfigured
 _DIR = Path(__file__).parent
 
 
-def _load(name: str) -> Any:
+def _load(name: str, expected: type) -> Any:
     # Runs at model-import time (django.setup()), so a missing/corrupt/non-UTF-8
     # artifact would otherwise fail every process with a cryptic traceback. Fail
     # closed but legibly, and read UTF-8 explicitly (the trigger-secret registry
@@ -32,30 +32,32 @@ def _load(name: str) -> Any:
             f"agent_platform: generated vocabulary '{name}' is missing or corrupt ({e}). "
             "Regenerate with: UPDATE_GENERATED=1 npx vitest run src/spec/spec-codegen.test.ts"
         ) from e
-    # Fail closed on a syntactically-valid but wrong-shaped artifact (e.g. a list
-    # where a dict is expected) so it surfaces here, not as an AttributeError deep
-    # in the promote path.
-    if not isinstance(value, list | dict):
+    # Fail closed on a syntactically-valid but wrong-container artifact so it
+    # surfaces here by name — e.g. a `trigger_routes` that parsed to a list would
+    # otherwise pass and only blow up later as an AttributeError on `.get()` deep
+    # in the promote path. Each caller declares the container it consumes.
+    if not isinstance(value, expected):
         raise ImproperlyConfigured(
-            f"agent_platform: generated vocabulary '{name}' has unexpected shape {type(value).__name__}"
+            f"agent_platform: generated vocabulary '{name}' has unexpected shape "
+            f"{type(value).__name__}, expected {expected.__name__}"
         )
     return value
 
 
 # Per-trigger-type required secrets (source: trigger-secrets.ts).
-TRIGGER_REQUIRED_SECRETS: dict[str, list[dict[str, Any]]] = _load("trigger_required_secrets.generated.json")
+TRIGGER_REQUIRED_SECRETS: dict[str, list[dict[str, Any]]] = _load("trigger_required_secrets.generated.json", dict)
 
 # Per-trigger-type ingress route catalogue — `{route_name: path}` per trigger
 # type, `{}` for triggers with no inbound HTTP route (cron). Source:
 # trigger-routes.ts, imported by agent-ingress's trigger modules too, so this
 # and the ingress route definitions cannot drift.
-TRIGGER_ROUTES: dict[str, dict[str, str]] = _load("trigger_routes.generated.json")
+TRIGGER_ROUTES: dict[str, dict[str, str]] = _load("trigger_routes.generated.json", dict)
 
 # Lifecycle states the runner writes to `agent_tool_approval_request.state`
 # (source: approval-store.ts `APPROVAL_REQUEST_STATES`). Consumed by the DRF
 # serializer choices and the model's DB CheckConstraint.
-APPROVAL_REQUEST_STATES: list[str] = _load("approval_request_states.generated.json")
+APPROVAL_REQUEST_STATES: list[str] = _load("approval_request_states.generated.json", list)
 
 # Why the model stopped an assistant turn (source: spec.ts `ASSISTANT_STOP_REASONS`).
 # Consumed by the assistant-message serializer's `stopReason` choices.
-ASSISTANT_STOP_REASONS: list[str] = _load("assistant_stop_reasons.generated.json")
+ASSISTANT_STOP_REASONS: list[str] = _load("assistant_stop_reasons.generated.json", list)
