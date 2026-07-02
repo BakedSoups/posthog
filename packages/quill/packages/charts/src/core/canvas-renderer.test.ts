@@ -9,6 +9,7 @@ import {
     drawGrid,
     drawLine,
     drawSelectionRect,
+    drawTickMarks,
 } from './canvas-renderer'
 import type { ChartDrawArgs, ChartTheme } from './types'
 
@@ -685,6 +686,52 @@ describe('hog-charts canvas-renderer', () => {
                 gapValues.size > 0 ? makeDrawContextWithGaps(ctx, labels, gapValues) : makeDrawContext(ctx, labels)
             drawArea(drawCtx, series)
             expect(ctx.fill).toHaveBeenCalledTimes(expectedFillCount)
+        })
+    })
+
+    describe('drawTickMarks', () => {
+        it('draws x ticks downward from the snapped baseline and y ticks outward from each side', () => {
+            const ctx = mockCanvasContext()
+            drawTickMarks(ctx, dimensions, {
+                xs: [100.4],
+                ys: [
+                    { y: 200.6, side: 'left', offset: 0 },
+                    { y: 120.2, side: 'right', offset: 10 },
+                ],
+            })
+            const baselineY = Math.round(dimensions.plotTop + dimensions.plotHeight) + 0.5
+            expect(ctx.moveTo).toHaveBeenCalledWith(100.5, baselineY)
+            expect(ctx.lineTo).toHaveBeenCalledWith(100.5, baselineY + 4)
+            const leftEdge = Math.round(dimensions.plotLeft) + 0.5
+            expect(ctx.moveTo).toHaveBeenCalledWith(leftEdge - 4, 201.5)
+            expect(ctx.lineTo).toHaveBeenCalledWith(leftEdge, 201.5)
+            const rightEdge = Math.round(dimensions.plotLeft + dimensions.plotWidth + 10) + 0.5
+            expect(ctx.moveTo).toHaveBeenCalledWith(rightEdge, 120.5)
+            expect(ctx.lineTo).toHaveBeenCalledWith(rightEdge + 4, 120.5)
+        })
+    })
+
+    describe('drawGrid — frame gating', () => {
+        it('keeps the plot-edge frame strokes and the baseline gridline by default', () => {
+            const ctx = mockCanvasContext()
+            drawGrid(makeDrawContext(ctx, ['a', 'b']))
+            const baselineY = Math.round(dimensions.plotTop + dimensions.plotHeight) + 0.5
+            // The 0-value tick maps to the plot bottom; framed grids must keep drawing it.
+            expect(ctx.moveTo.mock.calls.some(([, y]) => y === baselineY)).toBe(true)
+            // Left frame stroke present.
+            const leftX = Math.round(dimensions.plotLeft) + 0.5
+            expect(ctx.moveTo.mock.calls.some(([x]) => x === leftX)).toBe(true)
+        })
+
+        it('skips the frame strokes and bottom-hugging gridline when frame is false', () => {
+            const ctx = mockCanvasContext()
+            drawGrid(makeDrawContext(ctx, ['a', 'b']), { frame: false })
+            const baselineY = Math.round(dimensions.plotTop + dimensions.plotHeight) + 0.5
+            // No stroke may run along the bottom edge — the chart's own axis line owns it.
+            expect(ctx.moveTo.mock.calls.some(([, y]) => y === baselineY)).toBe(false)
+            // And no right-edge closing stroke.
+            const closingX = Math.round(dimensions.plotLeft + dimensions.plotWidth) - 0.5
+            expect(ctx.moveTo.mock.calls.some(([x]) => x === closingX)).toBe(false)
         })
     })
 
