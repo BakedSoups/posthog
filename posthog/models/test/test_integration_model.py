@@ -1118,7 +1118,7 @@ class TestGitHubIntegrationModel(BaseTest):
         mock_response = MagicMock(status_code=404, text="Not Found")
         with patch.object(github, "_installation_authenticated_patch", return_value=mock_response):
             result = github.close_pull_request("PostHog/posthog", 123)
-        assert result == {"success": False, "error": "Not Found", "status_code": 404}
+        assert result == {"success": False, "error": "Failed to close pull request: Not Found", "status_code": 404}
 
     def test_close_pull_request_from_url_parses_and_closes(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
