@@ -57,10 +57,11 @@ Run: `node /tmp/coherence/dist/cli.js <command>` from that root.
 
 ### Version pin
 
-Use `daniloc/coherence` at commit `a2a6399` or later. Earlier mains lack four
+Use `daniloc/coherence` at commit `f0b7319` or later. Earlier mains lack five
 things this repo's specs depend on: `it.each` domain recognition, domain-floor
 detection, the NOT-FOUND hard-fail on `via test` claims, and Python support
-(`language: "python"` — the Django backend has its own config + spec).
+(`language: "python"` — the Django backend has its own config + spec), and
+markdown-escape-robust claim parsing (formatters escape `_` in claim lines).
 
 ### The local gate (this repo, today)
 
