@@ -171,6 +171,7 @@ the row lists both.
 | iterable                | HTTP                        | requests                                                        | ✅                          |
 | jira                    | HTTP                        | requests                                                        | ✅                          |
 | jotform                 | HTTP                        | requests                                                        | ✅                          |
+| k6_cloud                | HTTP                        | requests                                                        | ✅                          |
 | klaviyo                 | HTTP                        | requests                                                        | ✅                          |
 | lago                    | HTTP                        | requests                                                        | ✅                          |
 | launchdarkly            | HTTP                        | requests                                                        | ✅                          |
@@ -473,7 +474,6 @@ doesn't conflict with concurrent PRs.
 - judgeme_reviews
 - justcall
 - justsift
-- k6_cloud
 - kafka
 - katana
 - keka
