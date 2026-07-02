@@ -1640,6 +1640,54 @@ export interface ConnectionTokenResponseApi {
     token: string
 }
 
+export interface TaskRunRelayMessageRequestApi {
+    /**
+     * Joined message body. Used when text_parts is absent.
+     * @maxLength 10000
+     */
+    text: string
+    /**
+     * Ordered assistant text blocks. When present, the last non-empty entry is posted instead of text.
+     * @items.maxLength 10000
+     */
+    text_parts?: string[]
+}
+
+export interface TaskRunRelayMessageResponseApi {
+    /** Relay status: 'accepted' or 'skipped' */
+    status: string
+    /** Relay workflow ID when accepted */
+    relay_id?: string
+}
+
+export interface PatchedTaskRunSetOutputRequestApi {
+    /** Output data from the run. Validated against the task's json_schema if one is set. */
+    output?: unknown
+}
+
+export interface TaskRunStartRequestApi {
+    /** Initial or follow-up user message to include in the run prompt. */
+    pending_user_message?: string
+    /**
+     * Identifiers for run artifacts that should be attached to the next user message delivered to the sandbox.
+     * @items.maxLength 128
+     */
+    pending_user_artifact_ids?: string[]
+}
+
+/**
+ * Response containing a JWT token (and resolved base URL) for reading a task run's live event stream
+ */
+export interface StreamReadTokenResponseApi {
+    /** Run-scoped JWT the browser presents to the agent-proxy to read this run's live event stream */
+    token: string
+    /**
+     * Base URL of the agent-proxy to read the stream from when routing via the proxy is enabled for this user. Null means read from the Django endpoint directly (same-origin). The client appends the run's stream path and sends the token as a Bearer header when this is set.
+     * @nullable
+     */
+    stream_base_url: string | null
+}
+
 /**
  * * `slack_message` - slack_message
  * * `slack_canvas` - slack_canvas
@@ -1889,54 +1937,6 @@ export interface TaskRunLivingArtifactEditRequestApi {
     source_storage_path?: string
     /** Optional metadata to merge into the artifact registry record. */
     metadata?: TaskRunLivingArtifactEditRequestApiMetadata
-}
-
-export interface TaskRunRelayMessageRequestApi {
-    /**
-     * Joined message body. Used when text_parts is absent.
-     * @maxLength 10000
-     */
-    text: string
-    /**
-     * Ordered assistant text blocks. When present, the last non-empty entry is posted instead of text.
-     * @items.maxLength 10000
-     */
-    text_parts?: string[]
-}
-
-export interface TaskRunRelayMessageResponseApi {
-    /** Relay status: 'accepted' or 'skipped' */
-    status: string
-    /** Relay workflow ID when accepted */
-    relay_id?: string
-}
-
-export interface PatchedTaskRunSetOutputRequestApi {
-    /** Output data from the run. Validated against the task's json_schema if one is set. */
-    output?: unknown
-}
-
-export interface TaskRunStartRequestApi {
-    /** Initial or follow-up user message to include in the run prompt. */
-    pending_user_message?: string
-    /**
-     * Identifiers for run artifacts that should be attached to the next user message delivered to the sandbox.
-     * @items.maxLength 128
-     */
-    pending_user_artifact_ids?: string[]
-}
-
-/**
- * Response containing a JWT token (and resolved base URL) for reading a task run's live event stream
- */
-export interface StreamReadTokenResponseApi {
-    /** Run-scoped JWT the browser presents to the agent-proxy to read this run's live event stream */
-    token: string
-    /**
-     * Base URL of the agent-proxy to read the stream from when routing via the proxy is enabled for this user. Null means read from the Django endpoint directly (same-origin). The client appends the run's stream path and sends the token as a Bearer header when this is set.
-     * @nullable
-     */
-    stream_base_url: string | null
 }
 
 export interface TaskRepositoriesResponseApi {

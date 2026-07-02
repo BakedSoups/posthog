@@ -1443,6 +1443,55 @@ export const TasksRunsCommandCreateBody = /* @__PURE__ */ zod
     .describe('JSON-RPC request to send a command to the agent server in the sandbox.')
 
 /**
+ * Queue a Slack relay workflow to post a run message into the mapped Slack thread.
+ * @summary Relay run message to Slack
+ */
+export const tasksRunsRelayMessageCreateBodyTextMax = 10000
+
+export const tasksRunsRelayMessageCreateBodyTextPartsItemMax = 10000
+
+export const TasksRunsRelayMessageCreateBody = /* @__PURE__ */ zod.object({
+    text: zod
+        .string()
+        .max(tasksRunsRelayMessageCreateBodyTextMax)
+        .describe('Joined message body. Used when text_parts is absent.'),
+    text_parts: zod
+        .array(zod.string().max(tasksRunsRelayMessageCreateBodyTextPartsItemMax))
+        .optional()
+        .describe('Ordered assistant text blocks. When present, the last non-empty entry is posted instead of text.'),
+})
+
+/**
+ * Update the output field for a task run (e.g., PR URL, commit SHA, etc.)
+ * @summary Set run output
+ */
+export const TasksRunsSetOutputPartialUpdateBody = /* @__PURE__ */ zod.object({
+    output: zod
+        .unknown()
+        .optional()
+        .describe("Output data from the run. Validated against the task's json_schema if one is set."),
+})
+
+/**
+ * Start an existing cloud run after any initial run-scoped attachments have been uploaded.
+ * @summary Start task run
+ */
+export const tasksRunsStartCreateBodyPendingUserArtifactIdsItemMax = 128
+
+export const TasksRunsStartCreateBody = /* @__PURE__ */ zod.object({
+    pending_user_message: zod
+        .string()
+        .optional()
+        .describe('Initial or follow-up user message to include in the run prompt.'),
+    pending_user_artifact_ids: zod
+        .array(zod.string().max(tasksRunsStartCreateBodyPendingUserArtifactIdsItemMax))
+        .optional()
+        .describe(
+            'Identifiers for run artifacts that should be attached to the next user message delivered to the sandbox.'
+        ),
+})
+
+/**
  * Create a stable, editable artifact handle from direct markdown/text content or an existing run artifact. Slack adapters deliver into the mapped Slack thread; document artifacts use external connector storage when available.
  * @summary Create a living artifact for a task run
  */
@@ -1550,55 +1599,6 @@ export const TasksRunsLivingArtifactsEditBody = /* @__PURE__ */ zod.object({
         .record(zod.string(), zod.unknown())
         .optional()
         .describe('Optional metadata to merge into the artifact registry record.'),
-})
-
-/**
- * Queue a Slack relay workflow to post a run message into the mapped Slack thread.
- * @summary Relay run message to Slack
- */
-export const tasksRunsRelayMessageCreateBodyTextMax = 10000
-
-export const tasksRunsRelayMessageCreateBodyTextPartsItemMax = 10000
-
-export const TasksRunsRelayMessageCreateBody = /* @__PURE__ */ zod.object({
-    text: zod
-        .string()
-        .max(tasksRunsRelayMessageCreateBodyTextMax)
-        .describe('Joined message body. Used when text_parts is absent.'),
-    text_parts: zod
-        .array(zod.string().max(tasksRunsRelayMessageCreateBodyTextPartsItemMax))
-        .optional()
-        .describe('Ordered assistant text blocks. When present, the last non-empty entry is posted instead of text.'),
-})
-
-/**
- * Update the output field for a task run (e.g., PR URL, commit SHA, etc.)
- * @summary Set run output
- */
-export const TasksRunsSetOutputPartialUpdateBody = /* @__PURE__ */ zod.object({
-    output: zod
-        .unknown()
-        .optional()
-        .describe("Output data from the run. Validated against the task's json_schema if one is set."),
-})
-
-/**
- * Start an existing cloud run after any initial run-scoped attachments have been uploaded.
- * @summary Start task run
- */
-export const tasksRunsStartCreateBodyPendingUserArtifactIdsItemMax = 128
-
-export const TasksRunsStartCreateBody = /* @__PURE__ */ zod.object({
-    pending_user_message: zod
-        .string()
-        .optional()
-        .describe('Initial or follow-up user message to include in the run prompt.'),
-    pending_user_artifact_ids: zod
-        .array(zod.string().max(tasksRunsStartCreateBodyPendingUserArtifactIdsItemMax))
-        .optional()
-        .describe(
-            'Identifiers for run artifacts that should be attached to the next user message delivered to the sandbox.'
-        ),
 })
 
 /**
