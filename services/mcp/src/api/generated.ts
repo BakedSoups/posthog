@@ -32284,9 +32284,7 @@ export namespace Schemas {
       Scheduled: 'scheduled',
     } as const;
 
-    export type ProductBriefSectionsItem = { [key: string]: unknown };
-
-    export interface ProductBrief {
+    export interface ProductBriefList {
       readonly id: string;
       /**
          * The brief config this brief was generated for, if any.
@@ -32307,8 +32305,6 @@ export namespace Schemas {
       readonly trigger: ProductBriefTriggerEnum;
       /** Number of days the brief covers. */
       readonly period_days: number;
-      /** Generated brief sections: kind, title, markdown, citations, confidence. */
-      readonly sections: readonly ProductBriefSectionsItem[];
       /** Names of the brief sources that contributed items. */
       readonly sources_used: readonly string[];
       /**
@@ -32316,11 +32312,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly error: string | null;
-      /**
-         * LLM tokens spent generating this brief, when recorded.
-         * @nullable
-         */
-      readonly tokens_used: number | null;
       readonly created_at: string;
       /** User who requested the brief. */
       readonly created_by: UserBasic | null;
@@ -32328,13 +32319,13 @@ export namespace Schemas {
       readonly updated_at: string | null;
     }
 
-    export interface PaginatedProductBriefList {
+    export interface PaginatedProductBriefListList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: ProductBrief[];
+      results: ProductBriefList[];
     }
 
     /**
@@ -42929,6 +42920,45 @@ export namespace Schemas {
     export interface PrimaryPropertiesResponse {
       /** Mapping from event name to the team-configured primary property for that event. Names without a configured primary property are omitted; callers should fall back to the core taxonomy defaults for those. */
       primary_properties: PrimaryPropertiesResponsePrimaryProperties;
+    }
+
+    export type ProductBriefSectionsItem = { [key: string]: unknown };
+
+    export interface ProductBrief {
+      readonly id: string;
+      /**
+         * The brief config this brief was generated for, if any.
+         * @nullable
+         */
+      readonly config: string | null;
+      /** Lifecycle status: generating, ready, quiet (nothing confident to say), or failed.
+       *
+       * * `generating` - Generating
+       * * `ready` - Ready
+       * * `quiet` - Quiet
+       * * `failed` - Failed */
+      readonly status: ProductBriefStatusEnum;
+      /** What started the generation: on_demand or scheduled.
+       *
+       * * `on_demand` - On Demand
+       * * `scheduled` - Scheduled */
+      readonly trigger: ProductBriefTriggerEnum;
+      /** Number of days the brief covers. */
+      readonly period_days: number;
+      /** Generated brief sections: kind, title, markdown, citations, confidence. */
+      readonly sections: readonly ProductBriefSectionsItem[];
+      /** Names of the brief sources that contributed items. */
+      readonly sources_used: readonly string[];
+      /**
+         * Error detail when status is failed.
+         * @nullable
+         */
+      readonly error: string | null;
+      readonly created_at: string;
+      /** User who requested the brief. */
+      readonly created_by: UserBasic | null;
+      /** @nullable */
+      readonly updated_at: string | null;
     }
 
     /**
