@@ -329,6 +329,24 @@ class GitHubIntegrationBase:
             json=json_body,
         )
 
+    def _github_api_patch(
+        self,
+        url: str,
+        *,
+        endpoint: str,
+        headers: dict[str, str],
+        json_body: Mapping[str, object],
+    ) -> requests.Response:
+        return github_request(
+            "PATCH",
+            url,
+            source=_OBSERVABILITY_SOURCE,
+            headers=headers,
+            installation_id=self.github_installation_id,
+            endpoint=endpoint,
+            json=json_body,
+        )
+
     # --- Installation access token ---
 
     @property
@@ -468,6 +486,52 @@ class GitHubIntegrationBase:
             return response
         except Exception:
             logger.warning("GitHubIntegration: installation GET failed", url=url, exc_info=True)
+            return None
+
+    def _installation_authenticated_patch(
+        self,
+        url: str,
+        *,
+        endpoint: str,
+        json_body: Mapping[str, object],
+        timeout: int = 10,
+    ) -> requests.Response | None:
+        """PATCH with installation token; refreshes on expiry or 401."""
+        try:
+            if self.access_token_expired():
+                self.refresh_access_token()
+        except Exception:
+            logger.warning("GitHubIntegration: token refresh pre-check failed", exc_info=True)
+
+        def send() -> requests.Response:
+            access_token = (self.integration.sensitive_config or {}).get("access_token")
+            return self._github_api_patch(
+                url,
+                endpoint=endpoint,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {access_token}",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+                json_body=json_body,
+            )
+
+        try:
+            response = send()
+            if response.status_code == 401:
+                try:
+                    self.refresh_access_token()
+                except Exception as exc:
+                    logger.exception(
+                        "GitHubIntegration: token refresh after 401 failed",
+                        integration_id=self.integration.id,
+                        status_code=getattr(exc, "status_code", None),
+                    )
+                    return None
+                response = send()
+            return response
+        except Exception:
+            logger.warning("GitHubIntegration: installation PATCH failed", url=url, exc_info=True)
             return None
 
     def installation_can_access_repository(self, repository: str) -> bool:
@@ -680,6 +744,41 @@ class GitHubIntegrationBase:
             return {"success": False, "error": f"Invalid GitHub pull request URL: {pr_url}"}
         owner, repo, pr_number = parsed
         return self.get_pull_request(f"{owner}/{repo}", pr_number)
+
+    def close_pull_request(self, repository: str, pr_number: int) -> dict[str, Any]:
+        """Close a pull request (``PATCH`` state=closed). ``repository`` is ``owner/repo`` or a bare repo.
+
+        Idempotent: an already-closed or merged PR reports success without reopening it (GitHub
+        ignores a closed→closed transition, and closing a merged PR is a no-op).
+        """
+        repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
+
+        response = self._installation_authenticated_patch(
+            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}",
+            endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
+            json_body={"state": "closed"},
+        )
+        if response is None:
+            return {"success": False, "error": "Network error closing pull request"}
+        if response.status_code != 200:
+            return {
+                "success": False,
+                "error": f"Failed to close pull request: {response.text}",
+                "status_code": response.status_code,
+            }
+        try:
+            pr = response.json()
+        except Exception:
+            pr = {}
+        return {"success": True, "number": pr.get("number", pr_number), "state": pr.get("state")}
+
+    def close_pull_request_from_url(self, pr_url: str) -> dict[str, Any]:
+        """Close a pull request by its HTML URL (e.g. ``https://github.com/owner/repo/pull/123``)."""
+        parsed = self.parse_pull_request_url(pr_url)
+        if parsed is None:
+            return {"success": False, "error": f"Invalid GitHub pull request URL: {pr_url}"}
+        owner, repo, pr_number = parsed
+        return self.close_pull_request(f"{owner}/{repo}", pr_number)
 
     def find_pull_request_urls_for_branch(self, repository: str, branch: str) -> list[str]:
         """Return the HTML URLs of open or closed PRs whose head is ``branch`` in ``repository``.
