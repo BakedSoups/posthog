@@ -1,9 +1,11 @@
+import time
 import typing
 import asyncio
 
 from django.conf import settings
 
 from aiobotocore.response import StreamingBody
+from opentelemetry import trace
 
 import posthog.temporal.common.asyncpa as asyncpa
 from posthog.temporal.common.logger import get_write_only_logger
@@ -17,6 +19,7 @@ if typing.TYPE_CHECKING:
 
 
 LOGGER = get_write_only_logger(__name__)
+TRACER = trace.get_tracer(__name__)
 
 
 class Producer:
@@ -28,6 +31,15 @@ class Producer:
     def __init__(self):
         self.logger = LOGGER.bind()
         self._task: asyncio.Task | None = None
+
+        # Stage-attribution counters, reported as span attributes. All file readers run on the
+        # same event loop, so plain accumulation is safe. `queue_put_wait_seconds` sums the time
+        # readers spend blocked on `queue.put()` (i.e. downstream backpressure); with up to
+        # BATCH_EXPORT_PRODUCER_MAX_CONCURRENT_FILE_READS concurrent readers this is cumulative
+        # task-seconds and can exceed wall-clock time.
+        self.queue_put_wait_seconds: float = 0.0
+        self.records_produced: int = 0
+        self.bytes_produced: int = 0
 
     @property
     def task(self) -> asyncio.Task:
@@ -77,24 +89,35 @@ class Producer:
                 data_interval_start=data_interval_start,
                 data_interval_end=data_interval_end,
             )
-        async with get_s3_client() as s3_client:
-            response = await s3_client.list_objects_v2(
-                Bucket=settings.BATCH_EXPORT_INTERNAL_STAGING_BUCKET, Prefix=stage_folder
-            )
-            if not (contents := response.get("Contents", [])):
-                self.logger.info(f"No files found in S3 with prefix '{stage_folder}' -> assuming no data to export")
-                return
-            keys = [obj["Key"] for obj in contents if "Key" in obj]
-            self.logger.info(f"Producer found {len(keys)} files in S3 stage, with prefix '{stage_folder}'")
-
-            # Read in batches
-            try:
-                await self._stream_record_batches_from_s3(
-                    s3_client, keys, queue, max_record_batch_size_bytes, min_records_per_batch
+        with TRACER.start_as_current_span("batch_export.producer") as span:
+            async with get_s3_client() as s3_client:
+                response = await s3_client.list_objects_v2(
+                    Bucket=settings.BATCH_EXPORT_INTERNAL_STAGING_BUCKET, Prefix=stage_folder
                 )
-            except Exception as e:
-                self.logger.exception("Unexpected error occurred while producing record batches", exc_info=e)
-                raise
+                if not (contents := response.get("Contents", [])):
+                    self.logger.info(f"No files found in S3 with prefix '{stage_folder}' -> assuming no data to export")
+                    span.set_attribute("batch_export.producer.num_files", 0)
+                    return
+                keys = [obj["Key"] for obj in contents if "Key" in obj]
+                self.logger.info(f"Producer found {len(keys)} files in S3 stage, with prefix '{stage_folder}'")
+                span.set_attribute("batch_export.producer.num_files", len(keys))
+
+                # Read in batches
+                try:
+                    await self._stream_record_batches_from_s3(
+                        s3_client, keys, queue, max_record_batch_size_bytes, min_records_per_batch
+                    )
+                except Exception as e:
+                    self.logger.exception("Unexpected error occurred while producing record batches", exc_info=e)
+                    raise
+                finally:
+                    span.set_attributes(
+                        {
+                            "batch_export.producer.records_produced": self.records_produced,
+                            "batch_export.producer.bytes_produced": self.bytes_produced,
+                            "batch_export.producer.queue_put_wait_seconds": self.queue_put_wait_seconds,
+                        }
+                    )
 
     async def _stream_record_batches_from_s3(
         self,
@@ -115,7 +138,11 @@ class Producer:
 
             async for batch in reader:
                 for record_batch_slice in slice_record_batch(batch, max_record_batch_size_bytes, min_records_per_batch):
+                    put_start = time.monotonic()
                     await queue.put(record_batch_slice)
+                    self.queue_put_wait_seconds += time.monotonic() - put_start
+                    self.records_produced += record_batch_slice.num_rows
+                    self.bytes_produced += record_batch_slice.nbytes
 
             self.logger.info("Finished stream", key=key)
 
