@@ -19,7 +19,7 @@ from posthog.helpers.markdown_safety import strip_external_links_markdown
 from posthog.models.team import Team
 from posthog.sync import database_sync_to_async
 
-from products.replay_vision.backend.max_tools import _EVENT_ID_CITATION_RE, _as_untrusted_data
+from products.replay_vision.backend.max_tools import _EVENT_ID_CITATION_RE, _as_untrusted_data, describe_scanner_outcome
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerModel
 from products.replay_vision.backend.models.vision_action import VisionAction, VisionActionRun, VisionActionRunStatus
@@ -189,14 +189,17 @@ def _fetch_observations(team: Team, action: VisionAction, run: VisionActionRun) 
         if not isinstance(output, dict):
             continue
         # Summarizers emit `summary`; monitor/classifier/scorer emit `reasoning` (+ verdict/tags/score).
-        # Fall back to reasoning so a group summary works on any scanner type, matching the on-demand
-        # Max summary tool (_fetch_and_format) — otherwise a non-summarizer action skips as empty.
+        # Fall back to reasoning so a group summary works on any scanner type — otherwise a non-summarizer
+        # action skips as empty.
         text = output.get("summary") or output.get("reasoning")
         if not isinstance(text, str) or not text.strip():
             continue
-        title = output.get("title") if isinstance(output.get("title"), str) else None
         clean = _EVENT_ID_CITATION_RE.sub("", text).strip()
-        lines.append(f"- ({created_at:%Y-%m-%d}) {f'{title}: ' if title else ''}{clean}")
+        # Lead each line with the scanner's actual outcome (verdict / score / tags, or the summarizer's
+        # title) so the group-summary model reads what each observation concluded rather than inferring it
+        # from the reasoning prose.
+        descriptor = describe_scanner_outcome(output)
+        lines.append(f"- ({created_at:%Y-%m-%d}) {f'{descriptor}: ' if descriptor else ''}{clean}")
         # Recorded in lockstep with `lines`: only observations whose summary was actually included.
         observation_ids.append(str(observation_id))
 

@@ -19,9 +19,14 @@ from products.replay_vision.backend.tests.helpers import snapshot_for
 _SYNTH_PATH = "products.replay_vision.backend.temporal.vision_actions.synthesis"
 
 
-def _mock_genai(content: str):
+def _mock_genai(content: str, captured: list[str] | None = None):
     # genai.Client(...).models.generate_content(...) → object with .text
-    client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **_kwargs: SimpleNamespace(text=content)))
+    def _generate(**kwargs) -> SimpleNamespace:
+        if captured is not None:
+            captured.append(kwargs.get("contents", ""))
+        return SimpleNamespace(text=content)
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=_generate))
     return SimpleNamespace(Client=lambda **_kwargs: client)
 
 
@@ -51,7 +56,13 @@ class TestVisionActionSynthesis(BaseTest):
             triggered_by=ObservationTrigger.SCHEDULE,
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
-            scanner_result={"model_output": {"summary": summary, **({"title": title} if title else {})}},
+            scanner_result={
+                "model_output": {
+                    "scanner_type": ScannerType.SUMMARIZER,
+                    "summary": summary,
+                    **({"title": title} if title else {}),
+                }
+            },
         )
 
     def _action(self, **overrides) -> VisionAction:
@@ -72,10 +83,16 @@ class TestVisionActionSynthesis(BaseTest):
         run.save()
         return run
 
-    def _synthesize(self, action: VisionAction, run: VisionActionRun, llm_content: str = "# Themes\nAll good."):
+    def _synthesize(
+        self,
+        action: VisionAction,
+        run: VisionActionRun,
+        llm_content: str = "# Themes\nAll good.",
+        captured_prompts: list[str] | None = None,
+    ):
         with (
             patch(f"{_SYNTH_PATH}.is_team_over_ai_credit_budget", return_value=False),
-            patch(f"{_SYNTH_PATH}.genai", _mock_genai(llm_content)),
+            patch(f"{_SYNTH_PATH}.genai", _mock_genai(llm_content, captured_prompts)),
         ):
             return _synthesize(SynthesizeGroupSummaryInputs(run_id=run.id, team_id=self.team.id))
 
@@ -241,9 +258,10 @@ class TestVisionActionSynthesis(BaseTest):
         result = self._synthesize(action, run)
         self.assertEqual(result.observation_count, 1)
 
-    def test_summarizes_reasoning_when_no_summary(self) -> None:
+    def test_summarizes_reasoning_and_outcome_when_no_summary(self) -> None:
         # Non-summarizer scanners (monitor/classifier/scorer) emit `reasoning`, not `summary`. The group
-        # summary must fall back to reasoning so those actions don't skip as empty.
+        # summary must fall back to reasoning so those actions don't skip as empty — and must feed the model
+        # the actual outcome (verdict/score/tags) too, not just reasoning it would otherwise have to infer.
         ReplayObservation.objects.create(
             scanner=self.scanner,
             session_id="classified",
@@ -251,15 +269,25 @@ class TestVisionActionSynthesis(BaseTest):
             triggered_by=ObservationTrigger.SCHEDULE,
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
-            scanner_result={"model_output": {"reasoning": "user abandoned at the payment step", "tags": ["abandoned"]}},
+            scanner_result={
+                "model_output": {
+                    "scanner_type": ScannerType.CLASSIFIER,
+                    "reasoning": "user abandoned at the payment step",
+                    "tags": ["abandoned"],
+                }
+            },
         )
         action = self._action()
         run = self._run_for(action)
 
-        result = self._synthesize(action, run)
+        prompts: list[str] = []
+        result = self._synthesize(action, run, captured_prompts=prompts)
 
         self.assertEqual(result.status, SynthesisStatus.SYNTHESIZED)
         self.assertEqual(result.observation_count, 1)
+        # The observation's outcome (tags) and its reasoning both reach the model.
+        self.assertIn("tags=abandoned", prompts[0])
+        self.assertIn("user abandoned at the payment step", prompts[0])
 
     def test_external_links_are_stripped(self) -> None:
         self._observation("something")
