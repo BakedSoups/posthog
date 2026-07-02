@@ -21,6 +21,8 @@ export type MlMirrorConfig = {
     SESSION_RECORDING_ML_PARQUET_FLUSH_INTERVAL_MS: number
     /** Row cap that forces a flush before the interval elapses (bounds the sink's memory). */
     SESSION_RECORDING_ML_PARQUET_MAX_ROWS: number
+    /** Route anonymization through the native Rust addon (`@posthog/replay-anonymizer`); off → the TS scrubbers. */
+    SESSION_RECORDING_ML_RUST_ANONYMIZER: boolean
 }
 
 export function getDefaultMlMirrorConfig(): MlMirrorConfig {
@@ -34,5 +36,6 @@ export function getDefaultMlMirrorConfig(): MlMirrorConfig {
         SESSION_RECORDING_ML_PARQUET_SINK_GROUP_ID: 'session-replay-ml-parquet-sink',
         SESSION_RECORDING_ML_PARQUET_FLUSH_INTERVAL_MS: 60 * 1000,
         SESSION_RECORDING_ML_PARQUET_MAX_ROWS: 250_000,
+        SESSION_RECORDING_ML_RUST_ANONYMIZER: false,
     }
 }
