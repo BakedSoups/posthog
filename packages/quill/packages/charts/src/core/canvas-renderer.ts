@@ -645,9 +645,10 @@ export function drawGrid(drawCtx: DrawContext, options: DrawGridOptions = {}): v
             ctx.moveTo(dimensions.plotLeft, axisY)
             ctx.lineTo(dimensions.plotLeft + dimensions.plotWidth, axisY)
             ctx.stroke()
-            // Far-edge snap uses `- 0.5` (mirror of the `+ 0.5` near edge above) so the
-            // closing stroke lands just inside `plotTop + plotHeight` and stays within the plot rect.
-            const closingY = Math.round(dimensions.plotTop + dimensions.plotHeight) - 0.5
+            // snapToPixel (Math.round + 0.5) matches the value-tick gridlines and drawAxes' baseline,
+            // so a gridline or axis line at the plot bottom coincides exactly with this closing stroke
+            // instead of landing 1px apart and doubling.
+            const closingY = snapToPixel(dimensions.plotTop + dimensions.plotHeight)
             ctx.beginPath()
             ctx.moveTo(dimensions.plotLeft, closingY)
             ctx.lineTo(dimensions.plotLeft + dimensions.plotWidth, closingY)
@@ -688,8 +689,9 @@ export function drawGrid(drawCtx: DrawContext, options: DrawGridOptions = {}): v
         ctx.lineTo(axisX, dimensions.plotTop + dimensions.plotHeight)
         ctx.stroke()
 
-        // See the horizontal-mode block for the `- 0.5` snap rationale (mirror of the near-edge `+ 0.5`).
-        const closingX = Math.round(dimensions.plotLeft + dimensions.plotWidth) - 0.5
+        // snapToPixel keeps this closing stroke on the same half-pixel grid as the value/category
+        // gridlines and drawAxes' baseline (see the horizontal-mode block), so coincident strokes align.
+        const closingX = snapToPixel(dimensions.plotLeft + dimensions.plotWidth)
         ctx.beginPath()
         ctx.moveTo(closingX, dimensions.plotTop)
         ctx.lineTo(closingX, dimensions.plotTop + dimensions.plotHeight)

@@ -758,7 +758,7 @@ describe('hog-charts canvas-renderer', () => {
             // No stroke may run along the bottom edge — the chart's own axis line owns it.
             expect(ctx.moveTo.mock.calls.some(([, y]) => y === baselineY)).toBe(false)
             // And no right-edge closing stroke.
-            const closingX = Math.round(dimensions.plotLeft + dimensions.plotWidth) - 0.5
+            const closingX = Math.round(dimensions.plotLeft + dimensions.plotWidth) + 0.5
             expect(ctx.moveTo.mock.calls.some(([x]) => x === closingX)).toBe(false)
         })
     })
@@ -779,7 +779,7 @@ describe('hog-charts canvas-renderer', () => {
             const ctx = mockCanvasContext()
             drawGrid(makeDrawContext(ctx, ['a', 'b']))
             const leftX = dimensions.plotLeft + 0.5
-            const rightX = dimensions.plotLeft + dimensions.plotWidth - 0.5
+            const rightX = dimensions.plotLeft + dimensions.plotWidth + 0.5
             expect(ctx.moveTo.mock.calls).toContainEqual([leftX, dimensions.plotTop])
             expect(ctx.lineTo.mock.calls).toContainEqual([leftX, dimensions.plotTop + dimensions.plotHeight])
             expect(ctx.moveTo.mock.calls).toContainEqual([rightX, dimensions.plotTop])
@@ -806,7 +806,7 @@ describe('hog-charts canvas-renderer', () => {
             const ctx = mockCanvasContext()
             drawGrid(makeDrawContext(ctx, ['a', 'b']), { orientation: 'horizontal' })
             const topY = dimensions.plotTop + 0.5
-            const bottomY = dimensions.plotTop + dimensions.plotHeight - 0.5
+            const bottomY = dimensions.plotTop + dimensions.plotHeight + 0.5
             expect(ctx.moveTo.mock.calls).toContainEqual([dimensions.plotLeft, topY])
             expect(ctx.lineTo.mock.calls).toContainEqual([dimensions.plotLeft + dimensions.plotWidth, topY])
             expect(ctx.moveTo.mock.calls).toContainEqual([dimensions.plotLeft, bottomY])
