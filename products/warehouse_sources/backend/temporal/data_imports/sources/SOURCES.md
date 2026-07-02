@@ -167,6 +167,7 @@ the row lists both.
 | hibob                   | HTTP                        | requests                                                        | ✅                          |
 | hubspot                 | HTTP                        | requests                                                        | ✅                          |
 | incident_io             | HTTP                        | requests                                                        | ✅                          |
+| instatus                | HTTP                        | requests                                                        | ✅                          |
 | intercom                | HTTP                        | requests + `rest_source.RESTClient`                             | ✅                          |
 | iterable                | HTTP                        | requests                                                        | ✅                          |
 | jira                    | HTTP                        | requests                                                        | ✅                          |
@@ -461,7 +462,6 @@ doesn't conflict with concurrent PRs.
 - insightly
 - instagram
 - instantly
-- instatus
 - interzoid
 - intruder
 - invoiced
