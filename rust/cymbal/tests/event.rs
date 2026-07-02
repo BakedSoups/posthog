@@ -640,7 +640,7 @@ async fn remote_resolution_http_process_streams_same_team_events_as_items(db: Pg
         .any(|payload| payload.contains("\"chunk_id\":\"124\"")));
 }
 
-// ---- Versioned fingerprinting: used-fingerprint semantics + event property ----
+// ---- Multi-version fingerprinting: issue association + used-fingerprint semantics ----
 
 fn versioned_fingerprints(event: &AnyEvent) -> Vec<serde_json::Value> {
     event.properties["$exception_fingerprints"]
@@ -667,21 +667,88 @@ async fn new_issue_uses_newest_fingerprint_version(db: PgPool) {
 
     let event = body.first_event().as_ref().unwrap();
     let versions = versioned_fingerprints(event);
-    assert_eq!(versions.len(), 1);
+    assert_eq!(versions.len(), 2);
     assert_eq!(versions[0]["version"], "v1");
+    assert_eq!(versions[1]["version"], "v2");
 
-    // No issue existed, so the newest registered version created it and the event carries
-    // its fingerprint and record.
-    let newest = versions.last().unwrap();
-    assert_eq!(event.properties["$exception_fingerprint"], newest["value"]);
+    // No issue existed, so the newest version created it and the event carries its
+    // fingerprint and record.
+    assert_eq!(
+        event.properties["$exception_fingerprint"],
+        versions[1]["value"]
+    );
     assert_eq!(
         event.properties["$exception_fingerprint_record"],
-        newest["record"]
+        versions[1]["record"]
     );
-    // The proposed fingerprint keeps the oldest version's automatic value.
+    // The proposed fingerprint keeps the V1 automatic value.
     assert_eq!(
         event.properties["$exception_proposed_fingerprint"],
         versions[0]["value"]
+    );
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn existing_issue_under_older_version_wins(db: PgPool) {
+    let harness = TestHarness::new(db);
+    let input = resolved_stack_event("src/app.js");
+
+    let (_, body): (_, SuccessResponse) = harness.post_event(&input).await;
+    let event = body.first_event().as_ref().unwrap();
+    let versions = versioned_fingerprints(event);
+    let (v1_value, v2_value) = (versions[0]["value"].clone(), versions[1]["value"].clone());
+    let issue_id = harness.get_issue_id().await;
+
+    // Simulate a pre-existing (pre-versioning) issue: repoint its fingerprint row from the
+    // v2 value to the v1 value, as production issues created by the old algorithm have.
+    sqlx::query("UPDATE posthog_errortrackingissuefingerprintv2 SET fingerprint = $1 WHERE fingerprint = $2")
+        .bind(v1_value.as_str().unwrap())
+        .bind(v2_value.as_str().unwrap())
+        .execute(&harness.db)
+        .await
+        .expect("Should repoint fingerprint row");
+
+    let (_, body): (_, SuccessResponse) = harness.post_event(&input).await;
+    let event = body.first_event().as_ref().unwrap();
+
+    // The older version matched an existing issue, so it wins: no new issue, and the event
+    // carries the v1 fingerprint.
+    assert_eq!(event.properties["$exception_fingerprint"], v1_value);
+    assert_eq!(
+        event.properties["$exception_issue_id"],
+        serde_json::json!(issue_id)
+    );
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn newer_version_merges_events_the_old_algorithm_splits(db: PgPool) {
+    let harness = TestHarness::new(db);
+    // Same crash, cache-busted source URLs: v1 splits on the query string, v2 strips it.
+    let input_a = resolved_stack_event("src/app.js?v=abc123");
+    let input_b = resolved_stack_event("src/app.js?v=def456");
+
+    let (_, body_a): (_, SuccessResponse) = harness.post_event(&input_a).await;
+    let (_, body_b): (_, SuccessResponse) = harness.post_event(&input_b).await;
+    let event_a = body_a.first_event().as_ref().unwrap();
+    let event_b = body_b.first_event().as_ref().unwrap();
+
+    let versions_a = versioned_fingerprints(event_a);
+    let versions_b = versioned_fingerprints(event_b);
+    assert_ne!(versions_a[0]["value"], versions_b[0]["value"]);
+    assert_eq!(versions_a[1]["value"], versions_b[1]["value"]);
+
+    // One issue for both events, keyed by the shared newest-version fingerprint.
+    assert_eq!(
+        event_a.properties["$exception_issue_id"],
+        event_b.properties["$exception_issue_id"]
+    );
+    assert_eq!(
+        event_a.properties["$exception_fingerprint"],
+        event_b.properties["$exception_fingerprint"]
+    );
+    assert_eq!(
+        event_b.properties["$exception_fingerprint"],
+        versions_b[1]["value"]
     );
 }
 
