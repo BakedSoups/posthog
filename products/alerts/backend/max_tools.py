@@ -76,6 +76,7 @@ UPSERT_ALERT_TOOL_DESCRIPTION = dedent("""
     - For percentage-based thresholds, set threshold_type to "percentage" and use decimal values (e.g., 0.5 for 50%)
 
     # Calculation intervals
+    - **real_time**: Check every 2 minutes (Scale+ required)
     - **every_15_minutes**: Check every 15 minutes (Boost+ required)
     - **hourly**: Check every hour
     - **daily**: Check once per day (default for create)
@@ -115,7 +116,7 @@ class CreateAlertAction(BaseModel):
     )
     calculation_interval: AlertCalculationInterval = Field(
         default=AlertCalculationInterval.DAILY,
-        description="How often to check: every_15_minutes (Boost+), hourly, daily, weekly, or monthly",
+        description="How often to check: real_time (every 2 minutes, Scale+), every_15_minutes (Boost+), hourly, daily, weekly, or monthly",
     )
     upper_threshold: float | None = Field(
         default=None,
@@ -150,7 +151,7 @@ class UpdateAlertAction(BaseModel):
     condition_type: AlertConditionType | None = Field(default=None, description="New condition type")
     calculation_interval: AlertCalculationInterval | None = Field(
         default=None,
-        description="New calculation interval (every_15_minutes requires Boost+)",
+        description="New calculation interval (real_time requires Scale+, every_15_minutes requires Boost+)",
     )
     upper_threshold: float | None = Field(default=None, description="New upper threshold bound")
     lower_threshold: float | None = Field(default=None, description="New lower threshold bound")
@@ -211,6 +212,30 @@ class UpsertAlertTool(MaxTool):
             organization=org,
         )
 
+    async def _validate_real_time_interval(
+        self,
+        calculation_interval: str | AlertCalculationInterval | None,
+        *,
+        existing_interval: str | AlertCalculationInterval | None = None,
+    ) -> str | None:
+        team = self._team
+        org = await sync_to_async(lambda: team.organization)()
+        effective_interval = calculation_interval or existing_interval
+        if error := await sync_to_async(AlertConfiguration.real_time_interval_validation_error)(
+            calculation_interval=effective_interval,
+            organization=org,
+        ):
+            return error
+        # The limit applies when an alert newly becomes real-time (create, or update switching
+        # interval) — an update that keeps real_time retains its existing slot.
+        becoming_real_time = (
+            calculation_interval == AlertCalculationInterval.REAL_TIME
+            and existing_interval != AlertCalculationInterval.REAL_TIME
+        )
+        if becoming_real_time:
+            return await sync_to_async(AlertConfiguration.check_real_time_alert_limit)(team.id, org)
+        return None
+
     async def _handle_create(self, action: CreateAlertAction) -> tuple[str, dict[str, Any]]:
         try:
             team = self._team
@@ -225,6 +250,9 @@ class UpsertAlertTool(MaxTool):
                 return limit_msg, {"error": "plan_limit_reached"}
 
             if interval_msg := await self._validate_every_15_minutes_interval(action.calculation_interval):
+                return interval_msg, {"error": "validation_failed"}
+
+            if interval_msg := await self._validate_real_time_interval(action.calculation_interval):
                 return interval_msg, {"error": "validation_failed"}
 
             try:
@@ -306,6 +334,12 @@ class UpsertAlertTool(MaxTool):
             await self.check_object_access(alert, "editor", resource="alert", action="edit")
 
             if interval_msg := await self._validate_every_15_minutes_interval(
+                action.calculation_interval,
+                existing_interval=alert.calculation_interval,
+            ):
+                return interval_msg, {"error": "validation_failed"}
+
+            if interval_msg := await self._validate_real_time_interval(
                 action.calculation_interval,
                 existing_interval=alert.calculation_interval,
             ):
