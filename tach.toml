@@ -791,6 +791,23 @@ from = [
     "products.mcp_store",
 ]
 
+# warehouse_sources — all production and non-test consumers route through backend.facade.* now
+# (models/types/sources/pipelines are facade-sealed). The one remaining leak is the core
+# data-import Temporal test suite under posthog/temporal/tests/data_imports/** — hundreds of
+# tests that import the temporal internals directly. tach excludes tests/ dirs so they don't
+# surface as violations, but they still reach internals, and they run in the Django Temporal
+# segment. That's why backend:contract-check stays OFF: the isolated-CI skip would drop that
+# segment on internal changes. The CI win comes instead from the narrowed product matrix in
+# .github/scripts/turbo-discover.js (DATA_IMPORT_SOURCES_ONLY). Sealing this fully means
+# relocating those tests into the product — future work.
+[[interfaces]]
+expose = [
+    "backend\\.temporal.*",
+]
+from = [
+    "products.warehouse_sources",
+]
+
 # data_modeling — facade landed; external consumers route through backend.facade.* now.
 # This leak exposes its models only to frozen Django migrations (core + the data_warehouse
 # model-migration) that reference the historical model classes directly and cannot route
